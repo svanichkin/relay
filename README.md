@@ -13,8 +13,17 @@ the stream's address):
     → {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
     → {"op":"unregister"}
     → {"op":"wake","to":"200:…","data":"…"}
+    → {"op":"which","addrs":["200:…",…]}                 ← {"op":"ok","addrs":[the registered ones]}
     → {"op":"put","name":"relay.kv","data":"<base64>"}   only from RELAY_ADMIN's addresses
     ← {"op":"ok"} | {"op":"error","error":"…"}
+
+`which` and `wake` carry work, as Reticulum's stamps do (`work.go`):
+`"minute"` (unix time / 60) and `"nonce"`, such that
+sha256(caller "|" op "|" minute "|" nonce as 8 bytes big-endian) begins with
+20 zero bits: some million hashes for the caller, one for the relay. A new
+Yggdrasil address costs nothing; an ask, then, does. `which` (at most 256
+addresses, once in 10 s an address) tells which are phones it wakes: Say
+shows them as there.
 
 while a wake is answered the relay may send a `cosign` request: the caller
 answers it (`cosign.SayServe`) before the wake's answer comes. Limits: one

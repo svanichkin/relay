@@ -24,6 +24,10 @@ import (
 //	→ {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
 //	→ {"op":"unregister"}
 //	→ {"op":"wake","to":"200:…","data":"…"}  data: opaque, ≤ maxData
+//	→ {"op":"which","addrs":["200:…",…]}  ≤ maxWhich; ← {"op":"ok","addrs":[the registered ones]}
+//
+// which and wake carry work (work.go: "minute", "nonce").
+//
 //	→ {"op":"put","name":"relay.kv","data":"<base64>"}  admins only (RELAY_ADMIN)
 //	← {"op":"ok"} | {"op":"error","error":"…"}
 //
@@ -31,14 +35,17 @@ import (
 // token with it (cosign's "cosign" message); the caller answers those
 // before the wake's answer comes.
 type message struct {
-	Op       string `json:"op"`
-	Platform string `json:"platform,omitempty"`
-	Token    string `json:"token,omitempty"`
-	Sandbox  bool   `json:"sandbox,omitempty"`
-	To       string `json:"to,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Data     string `json:"data,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Op       string   `json:"op"`
+	Platform string   `json:"platform,omitempty"`
+	Token    string   `json:"token,omitempty"`
+	Sandbox  bool     `json:"sandbox,omitempty"`
+	To       string   `json:"to,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	Addrs    []string `json:"addrs,omitempty"`
+	Minute   int64    `json:"minute,omitempty"` // which, wake: the work's (work.go)
+	Nonce    uint64   `json:"nonce,omitempty"`
+	Data     string   `json:"data,omitempty"`
+	Error    string   `json:"error,omitempty"`
 }
 
 const (
@@ -48,6 +55,8 @@ const (
 	callerHour  = 60               // wakes a caller may ask in an hour
 	pushTimeout = 20 * time.Second // a wake, its token's making included
 	maxPut      = 64 << 10         // relay.kv is some 7 KB
+	maxWhich    = 256              // addresses in one which
+	whichGap    = 10 * time.Second // one which a caller this often
 	partName    = "relay.kv"
 )
 
@@ -145,7 +154,15 @@ func (s *Server) handle(c net.Conn) {
 			return
 		}
 		reply := message{Op: "ok"}
-		if err := s.do(x, caller, m); err != nil {
+		if (m.Op == "which" || m.Op == "wake") && !workOK(caller, m.Op, m.Minute, m.Nonce, timeNow()) {
+			reply = message{Op: "error", Error: "no work"}
+		} else if m.Op == "which" {
+			addrs, err := s.which(caller, m.Addrs)
+			reply.Addrs = addrs
+			if err != nil {
+				reply = message{Op: "error", Error: err.Error()}
+			}
+		} else if err := s.do(x, caller, m); err != nil {
 			reply = message{Op: "error", Error: err.Error()}
 		}
 		out, _ := json.Marshal(reply)
@@ -199,6 +216,29 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 	return errors.New("unknown op")
 }
 
+// which is those of addrs registered here: the devices a push wakes
+// (phones), which Say shows as there. Anyone may ask (no more than whichGap
+// apart): an address being a phone is all it tells.
+func (s *Server) which(caller string, addrs []string) ([]string, error) {
+	if len(addrs) > maxWhich {
+		return nil, errors.New("too many addresses")
+	}
+	if !s.limit.allowWhich(caller, time.Now()) {
+		return nil, errors.New("too many asks")
+	}
+	var out []string
+	for _, a := range addrs {
+		ip := net.ParseIP(a)
+		if ip == nil {
+			continue
+		}
+		if _, ok := s.store.Get(ip.String()); ok {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
 func (s *Server) push(ctx context.Context, x *cosign.Conn, rec Record, data string) error {
 	k := s.keys.Load()
 	if k == nil {
@@ -238,13 +278,30 @@ func addrOf(a net.Addr) string {
 // limiter keeps callers from waking too often: a device by one caller once
 // in pairGap, and callerHour wakes a caller in an hour.
 type limiter struct {
-	mu    sync.Mutex
-	pairs map[[2]string]time.Time
-	hours map[string][]time.Time
+	mu      sync.Mutex
+	pairs   map[[2]string]time.Time
+	hours   map[string][]time.Time
+	whiches map[string]time.Time
 }
 
 func newLimiter() *limiter {
-	return &limiter{pairs: map[[2]string]time.Time{}, hours: map[string][]time.Time{}}
+	return &limiter{pairs: map[[2]string]time.Time{}, hours: map[string][]time.Time{}, whiches: map[string]time.Time{}}
+}
+
+// allowWhich lets a caller ask which once in whichGap.
+func (l *limiter) allowWhich(caller string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if t, ok := l.whiches[caller]; ok && now.Sub(t) < whichGap {
+		return false
+	}
+	for c, t := range l.whiches { // forget the old: the map stays small
+		if now.Sub(t) >= whichGap {
+			delete(l.whiches, c)
+		}
+	}
+	l.whiches[caller] = now
+	return true
 }
 
 func (l *limiter) allow(caller, to string, now time.Time) bool {

@@ -175,6 +175,9 @@ func dial(t *testing.T, addr string, say *keyvault.Party) *client {
 
 func (c *client) ask(m message) message {
 	c.t.Helper()
+	if (m.Op == "which" || m.Op == "wake") && m.Nonce == 0 && m.Minute == 0 {
+		m.Minute, m.Nonce = makeWork("127.0.0.1", m.Op, timeNow(), workBits)
+	}
 	b, _ := json.Marshal(m)
 	if err := c.x.WriteControl(b); err != nil {
 		c.t.Fatal(err)
@@ -298,5 +301,40 @@ func TestSeed(t *testing.T) {
 	}
 	if !strings.HasPrefix(seedAddr(a), "20") {
 		t.Fatal("not a Yggdrasil address:", seedAddr(a))
+	}
+}
+
+// which tells the registered addresses among those asked, once in whichGap.
+func TestWhich(t *testing.T) {
+	addr, say, _, s := rig(t)
+	c := dial(t, addr, say)
+	c.ask(message{Op: "register", Platform: "apns", Token: "abcd"})
+	r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1", "200:1::1", "nonsense"}})
+	if r.Op != "ok" || len(r.Addrs) != 1 || r.Addrs[0] != "127.0.0.1" {
+		t.Fatalf("which: %+v", r)
+	}
+	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}}); r.Op != "error" {
+		t.Fatal("a second which at once let through")
+	}
+	s.limit = newLimiter()
+	if r := c.ask(message{Op: "which", Addrs: make([]string, maxWhich+1)}); r.Op != "error" {
+		t.Fatal("too many addresses let through")
+	}
+}
+
+// which and wake without work, or with another's, are refused.
+func TestWork(t *testing.T) {
+	addr, say, _, _ := rig(t)
+	c := dial(t, addr, say)
+	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: 1, Nonce: 1}); r.Error != "no work" {
+		t.Fatal("which without work:", r)
+	}
+	m, n := makeWork("127.0.0.2", "which", timeNow(), workBits)
+	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: m, Nonce: n}); r.Error != "no work" {
+		t.Fatal("another's work taken:", r)
+	}
+	m, n = makeWork("127.0.0.1", "wake", timeNow(), workBits)
+	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: m, Nonce: n}); r.Error != "no work" {
+		t.Fatal("a wake's work taken for which:", r)
 	}
 }
