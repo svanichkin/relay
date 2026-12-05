@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -106,6 +108,15 @@ func verifyRS256(jwt string, pub *rsa.PublicKey) bool {
 
 // rig is a relay on the loopback with fake Apple and Google, and Say's part.
 func rig(t *testing.T) (addr string, say *keyvault.Party, f *fakes, s *Server) {
+	addr, relay, say, f, s := bare(t)
+	if err := s.install(relay); err != nil {
+		t.Fatal(err)
+	}
+	return addr, say, f, s
+}
+
+// bare is a rig whose relay has no keys yet; the loopback is its admin.
+func bare(t *testing.T) (addr string, relay, say *keyvault.Party, f *fakes, s *Server) {
 	ec, _ := stdecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
 	rs, ss, err := ecdsa2p.DealFromKey(ec, 1024, rand.Reader)
@@ -123,7 +134,7 @@ func rig(t *testing.T) (addr string, say *keyvault.Party, f *fakes, s *Server) {
 		return &keyvault.Party{Role: role, APNs: &keyvault.APNs{KeyID: "ABC123DEFG", TeamID: "TEAM123456"},
 			Google: &keyvault.Google{ClientEmail: "push@p.iam.gserviceaccount.com", PrivateKeyID: "k1", ProjectID: "p", TokenURI: srv.URL + "/token"}}
 	}
-	relay, say := mk("relay"), mk("say")
+	relay, say = mk("relay"), mk("say")
 	relay.APNs.SetShard(rs)
 	say.APNs.SetShard(ss)
 	relay.Google.SetShare(ga)
@@ -135,14 +146,14 @@ func rig(t *testing.T) (addr string, say *keyvault.Party, f *fakes, s *Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s = &Server{store: store, tokens: newTokens(relay, p), pusher: p, limit: newLimiter()}
+	s = &Server{store: store, pusher: p, limit: newLimiter(), dir: t.TempDir(), admins: parseAdmins("127.0.0.1")}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
 	go s.Serve(l)
-	return l.Addr().String(), say, f, s
+	return l.Addr().String(), relay, say, f, s
 }
 
 // client is Say talking to the relay: it answers the relay's signing
@@ -227,5 +238,65 @@ func TestWake(t *testing.T) {
 	}
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: strings.Repeat("x", maxData+1)}); r.Op != "error" {
 		t.Fatal("a note too large let through")
+	}
+}
+
+// Without relay.kv the relay registers but wakes none; an admin puts the
+// relay's part (never Say's, never a stranger) and the wake goes.
+func TestPut(t *testing.T) {
+	addr, relay, say, f, s := bare(t)
+	c := dial(t, addr, say)
+	if r := c.ask(message{Op: "register", Platform: "apns", Token: "abcd"}); r.Op != "ok" {
+		t.Fatal("register:", r.Error)
+	}
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "early"}); r.Op != "error" {
+		t.Fatal("woke without keys")
+	}
+	file := func(p *keyvault.Party) string {
+		path := filepath.Join(t.TempDir(), "x.kv")
+		if err := p.Write(path); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(path)
+		return base64.StdEncoding.EncodeToString(b)
+	}
+	if r := c.ask(message{Op: "put", Name: partName, Data: file(say)}); r.Op != "error" {
+		t.Fatal("Say's part taken")
+	}
+	if r := c.ask(message{Op: "put", Name: "seed", Data: file(relay)}); r.Op != "error" {
+		t.Fatal("another name taken")
+	}
+	if r := c.ask(message{Op: "put", Name: partName, Data: file(relay)}); r.Op != "ok" {
+		t.Fatal("put:", r.Error)
+	}
+	if _, err := keyvault.Read(filepath.Join(s.dir, partName)); err != nil {
+		t.Fatal("relay.kv not kept:", err)
+	}
+	s.limit = newLimiter()
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "sealed"}); r.Op != "ok" {
+		t.Fatal("wake:", r.Error)
+	}
+	if len(f.apns) != 1 || f.apns[0] != "sealed" {
+		t.Fatalf("Apple got %v", f.apns)
+	}
+
+	s.admins = parseAdmins("201:87b5::1")
+	if r := c.ask(message{Op: "put", Name: partName, Data: file(relay)}); r.Op != "error" {
+		t.Fatal("a stranger put")
+	}
+}
+
+func TestSeed(t *testing.T) {
+	dir := t.TempDir()
+	a, err := loadOrMakeSeed(dir)
+	if err != nil || seedAddr(a) == "" {
+		t.Fatal(a, err)
+	}
+	b, err := loadOrMakeSeed(dir)
+	if err != nil || a != b {
+		t.Fatal("the seed changed on the second start")
+	}
+	if !strings.HasPrefix(seedAddr(a), "20") {
+		t.Fatal("not a Yggdrasil address:", seedAddr(a))
 	}
 }

@@ -2,13 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/svanichkin/keyvault"
 	"github.com/svanichkin/keyvault/cosign"
 )
 
@@ -19,6 +24,7 @@ import (
 //	→ {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
 //	→ {"op":"unregister"}
 //	→ {"op":"wake","to":"200:…","data":"…"}  data: opaque, ≤ maxData
+//	→ {"op":"put","name":"relay.kv","data":"<base64>"}  admins only (RELAY_ADMIN)
 //	← {"op":"ok"} | {"op":"error","error":"…"}
 //
 // While a wake is answered the relay may ask the caller to sign a provider
@@ -30,6 +36,7 @@ type message struct {
 	Token    string `json:"token,omitempty"`
 	Sandbox  bool   `json:"sandbox,omitempty"`
 	To       string `json:"to,omitempty"`
+	Name     string `json:"name,omitempty"`
 	Data     string `json:"data,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
@@ -40,14 +47,72 @@ const (
 	pairGap     = 3 * time.Second  // one wake of a device by a caller this often
 	callerHour  = 60               // wakes a caller may ask in an hour
 	pushTimeout = 20 * time.Second // a wake, its token's making included
+	maxPut      = 64 << 10         // relay.kv is some 7 KB
+	partName    = "relay.kv"
 )
 
 // Server answers the relay's protocol.
 type Server struct {
 	store  *Store
+	pusher *Pusher // Apple's and Google's servers; the project comes with the keys
+	limit  *limiter
+	dir    string          // where put writes relay.kv
+	admins map[string]bool // the addresses that may put
+	keys   atomic.Pointer[keys]
+}
+
+// keys is the relay's part in use: none until relay.kv is there.
+type keys struct {
 	tokens *Tokens
 	pusher *Pusher
-	limit  *limiter
+}
+
+// install puts part to use.
+func (s *Server) install(part *keyvault.Party) error {
+	if part.Role != "relay" {
+		return errors.New("not the relay's part")
+	}
+	if part.APNs != nil && s.pusher.Topic == "" {
+		return errors.New("APNS_TOPIC is needed with an APNs key")
+	}
+	p := *s.pusher
+	if part.Google != nil {
+		p.GoogleProj = part.Google.ProjectID
+	}
+	s.keys.Store(&keys{tokens: newTokens(part, &p), pusher: &p})
+	return nil
+}
+
+// put takes relay.kv from an admin: checked, written whole into the data
+// folder (Flux keeps it in step on the standby copy), put to use.
+func (s *Server) put(caller string, m message) error {
+	if !s.admins[caller] {
+		return errors.New("not an admin")
+	}
+	if m.Name != partName {
+		return errors.New("only " + partName)
+	}
+	b, err := base64.StdEncoding.DecodeString(m.Data)
+	if err != nil || len(b) == 0 || len(b) > maxPut {
+		return errors.New("bad file")
+	}
+	tmp := filepath.Join(s.dir, partName+".tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	part, err := keyvault.Read(tmp)
+	if err == nil {
+		err = s.install(part)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(s.dir, partName)); err != nil {
+		return err
+	}
+	log.Printf("[relay] %s put by %s", partName, caller)
+	return nil
 }
 
 // Serve answers each connection l accepts.
@@ -97,6 +162,8 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 			return errors.New("bad registration")
 		}
 		return s.store.Put(caller, Record{Platform: m.Platform, Token: m.Token, Sandbox: m.Sandbox, Updated: time.Now().UTC()})
+	case "put":
+		return s.put(caller, m)
 	case "unregister":
 		return s.store.Delete(caller)
 	case "wake":
@@ -119,7 +186,9 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 			_ = s.store.Delete(to)
 			return errors.New("not registered")
 		case errors.Is(err, errAuth):
-			s.tokens.Drop(rec.Platform)
+			if k := s.keys.Load(); k != nil {
+				k.tokens.Drop(rec.Platform)
+			}
 		}
 		if err != nil {
 			log.Printf("[relay] wake of %s by %s: %v", to, caller, err)
@@ -131,18 +200,22 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 }
 
 func (s *Server) push(ctx context.Context, x *cosign.Conn, rec Record, data string) error {
+	k := s.keys.Load()
+	if k == nil {
+		return errors.New("no keys yet")
+	}
 	if rec.Platform == "apns" {
-		jwt, err := s.tokens.APNs(ctx, x)
+		jwt, err := k.tokens.APNs(ctx, x)
 		if err != nil {
 			return err
 		}
-		return s.pusher.APNs(ctx, jwt, rec.Token, rec.Sandbox, data)
+		return k.pusher.APNs(ctx, jwt, rec.Token, rec.Sandbox, data)
 	}
-	access, err := s.tokens.Google(ctx, x)
+	access, err := k.tokens.Google(ctx, x)
 	if err != nil {
 		return err
 	}
-	return s.pusher.FCM(ctx, access, rec.Token, data)
+	return k.pusher.FCM(ctx, access, rec.Token, data)
 }
 
 // addrOf is a stream's remote IPv6 address in one spelling ("" none).

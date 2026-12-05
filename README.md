@@ -13,6 +13,7 @@ the stream's address):
     → {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
     → {"op":"unregister"}
     → {"op":"wake","to":"200:…","data":"…"}
+    → {"op":"put","name":"relay.kv","data":"<base64>"}   only from RELAY_ADMIN's addresses
     ← {"op":"ok"} | {"op":"error","error":"…"}
 
 while a wake is answered the relay may send a `cosign` request: the caller
@@ -25,10 +26,12 @@ most 2 KB.
 ```sh
 make test          # go test -tags purego ./...
 make image         # the image, built here to try it
-go run -tags purego . -genkey > seed   # the relay's Yggdrasil key; its address on the screen
+go run -tags purego . -genkey > admin-seed   # the admin's Yggdrasil key; its address on the screen
+go run -tags purego . -put relay.kv -to 201:… -key admin-seed   # relay.kv to the relay
 ```
 
-The address `-genkey` prints is the one Say knows: it goes into Say.
+The relay makes its own Yggdrasil key (`/data/seed`) on its first start and
+shows its address on `/status`: that address is the one Say knows.
 
 GitHub builds the image on every push to `main` (`.github/workflows/image.yml`):
 `ghcr.io/svanichkin/say-relay:latest`, public.
@@ -36,8 +39,10 @@ GitHub builds the image on every push to `main` (`.github/workflows/image.yml`):
 ## Flux
 
 An app's environment on Flux is public (anyone can read it through Flux's
-API), so the secrets are files on its volume, put there by hand with Flux's
-volume browser; the environment holds only what is public.
+API), so the secrets are files on its volume: the relay makes `seed` itself,
+and `relay.kv` comes over Yggdrasil from the admin (`-put`), whose address is
+in `RELAY_ADMIN`; the environment holds only what is public. Flux's own
+volume browser is not needed.
 
 Register an app (Docker), one component:
 
@@ -47,14 +52,13 @@ Register an app (Docker), one component:
 | CPU / RAM / disk | 0.8 / 500 MB / 1 GB |
 | Storage | `/data`, kept safe across node failures, Primary-Standby (`g`): one running copy, the data kept in step on the standby ones (never Master-Master: two copies would hold one Yggdrasil address) |
 | Port | 8080: the status page (`/status`), nothing secret |
-| Environment | `APNS_TOPIC=ru.at.say` (the iOS app's bundle id; the relay adds `.voip`) |
+| Environment | `APNS_TOPIC=ru.at.say` (the iOS app's bundle id; the relay adds `.voip`), `RELAY_ADMIN=<the admin's address>` |
 | Enterprise | off: nothing secret in the specification |
 
-Then, in the volume browser, into `/data`: first a harmless file (the log,
-and `/status`, list what the relay sees there), then `seed` (from `-genkey`)
-and `relay.kv` (the relay's part, from `kvsplit`). The relay starts once both
-are there. Say's part goes into Say's build, never here: neither part signs
-anything alone.
+Then: `/status` says the relay's address and "waiting for relay.kv"; put it
+with `-put` from the admin's machine, and `/status` says "keys loaded". The
+standby copy gets `seed` and `relay.kv` with the rest of `/data`. Say's part
+goes into Say's build, never here: neither part signs anything alone.
 
 Not done yet: who may wake whom (now any caller may wake any registered
 address, within the limits), and Say's side (registering, waking, answering
