@@ -1,0 +1,7 @@
+*.kv
+*.p8
+*.pem
+service-account*.json
+data/
+/relay
+/seed
