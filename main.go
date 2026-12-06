@@ -29,7 +29,7 @@
 //	relay -genkey > admin-seed                      the admin's key; its address (for RELAY_ADMIN) on stderr
 //	relay -put relay.kv -to 201:… -key admin-seed   relay.kv to the relay over Yggdrasil
 //
-// Build with -tags purego.
+// Build with -tags nobignum.
 package main
 
 import (

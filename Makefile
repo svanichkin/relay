@@ -6,7 +6,7 @@ TAG ?= latest
 
 .PHONY: test image
 test:
-	$(GO) test -tags purego ./...
+	$(GO) test -tags nobignum ./...
 
 image:
 	docker build --platform linux/amd64 -t $(IMAGE):$(TAG) .

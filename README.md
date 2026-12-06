@@ -40,10 +40,10 @@ already known. An old file with open addresses is sealed on the start.
 ## Build
 
 ```sh
-make test          # go test -tags purego ./...
+make test          # go test -tags nobignum ./...
 make image         # the image, built here to try it
-go run -tags purego . -genkey > admin-seed   # the admin's Yggdrasil key; its address on the screen
-go run -tags purego . -put relay.kv -to 201:… -key admin-seed   # relay.kv to the relay
+go run -tags nobignum . -genkey > admin-seed   # the admin's Yggdrasil key; its address on the screen
+go run -tags nobignum . -put relay.kv -to 201:… -key admin-seed   # relay.kv to the relay
 ```
 
 The relay makes its own Yggdrasil key (`/data/seed`) on its first start and

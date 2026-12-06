@@ -7,7 +7,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
-RUN CGO_ENABLED=0 go build -tags purego -trimpath -ldflags "-s -w" -o /relay .
+RUN CGO_ENABLED=0 go build -tags nobignum -trimpath -ldflags "-s -w" -o /relay .
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates
