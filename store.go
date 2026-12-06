@@ -1,8 +1,15 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,16 +26,23 @@ type Record struct {
 }
 
 // Store is the registrations, kept in a file of the data folder (the one
-// Flux keeps in step on the standby copies).
+// Flux keeps in step on the standby copies). No address is kept, in the
+// file or in memory: a record's name is sha256("id|" address), its content
+// sealed (AES-GCM) with sha256("key|" address). The relay learns an address
+// from an ask (register, which, wake) and finds its record then; the file
+// alone, or the folder with the seed and relay.kv, tells nothing of who is
+// registered or of their tokens, and an address known is needed to read
+// its one record.
 type Store struct {
 	mu   sync.Mutex
 	path string
-	recs map[string]Record
+	recs map[string]string // name (hex) → sealed record (base64)
 }
 
-// OpenStore reads dir/devices.json (none yet: empty).
+// OpenStore reads dir/devices.json (none yet: empty). A file of the old
+// form (records under open addresses) is sealed and written again.
 func OpenStore(dir string) (*Store, error) {
-	s := &Store{path: filepath.Join(dir, "devices.json"), recs: map[string]Record{}}
+	s := &Store{path: filepath.Join(dir, "devices.json"), recs: map[string]string{}}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, os.MkdirAll(dir, 0o700)
@@ -36,22 +50,102 @@ func OpenStore(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s, json.Unmarshal(b, &s.recs)
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, err
+	}
+	old := false
+	for k, v := range raw {
+		var sealed string
+		if json.Unmarshal(v, &sealed) == nil {
+			s.recs[k] = sealed
+			continue
+		}
+		var r Record
+		if err := json.Unmarshal(v, &r); err != nil {
+			return nil, err
+		}
+		if s.recs[recName(k)], err = seal(k, r); err != nil {
+			return nil, err
+		}
+		old = true
+	}
+	if old {
+		return s, s.saveLocked()
+	}
+	return s, nil
+}
+
+// spell is addr in one spelling (an IP's), so each address has one name.
+func spell(addr string) string {
+	if ip := net.ParseIP(addr); ip != nil {
+		return ip.String()
+	}
+	return addr
+}
+
+// recName is the name addr's record is kept under.
+func recName(addr string) string {
+	h := sha256.Sum256([]byte("id|" + spell(addr)))
+	return hex.EncodeToString(h[:])
+}
+
+func recAEAD(addr string) cipher.AEAD {
+	k := sha256.Sum256([]byte("key|" + spell(addr)))
+	b, _ := aes.NewCipher(k[:])
+	g, _ := cipher.NewGCM(b)
+	return g
+}
+
+// seal is r sealed for addr: nonce, then the sealed JSON; the name is the
+// additional data, so a record cannot be moved under another one.
+func seal(addr string, r Record) (string, error) {
+	p, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	g := recAEAD(addr)
+	nonce := make([]byte, g.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(g.Seal(nonce, nonce, p, []byte(recName(addr)))), nil
+}
+
+func open(addr, sealed string) (Record, bool) {
+	b, err := base64.StdEncoding.DecodeString(sealed)
+	g := recAEAD(addr)
+	if err != nil || len(b) < g.NonceSize() {
+		return Record{}, false
+	}
+	p, err := g.Open(nil, b[:g.NonceSize()], b[g.NonceSize():], []byte(recName(addr)))
+	if err != nil {
+		return Record{}, false
+	}
+	var r Record
+	return r, json.Unmarshal(p, &r) == nil
 }
 
 // Get is addr's record.
 func (s *Store) Get(addr string) (Record, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.recs[addr]
-	return r, ok
+	sealed, ok := s.recs[recName(addr)]
+	s.mu.Unlock()
+	if !ok {
+		return Record{}, false
+	}
+	return open(addr, sealed)
 }
 
 // Put keeps addr's record.
 func (s *Store) Put(addr string, r Record) error {
+	sealed, err := seal(addr, r)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.recs[addr] = r
+	s.recs[recName(addr)] = sealed
 	return s.saveLocked()
 }
 
@@ -59,10 +153,11 @@ func (s *Store) Put(addr string, r Record) error {
 func (s *Store) Delete(addr string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.recs[addr]; !ok {
+	n := recName(addr)
+	if _, ok := s.recs[n]; !ok {
 		return nil
 	}
-	delete(s.recs, addr)
+	delete(s.recs, n)
 	return s.saveLocked()
 }
 

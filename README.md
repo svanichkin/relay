@@ -30,6 +30,13 @@ answers it (`cosign.SayServe`) before the wake's answer comes. Limits: one
 wake of a device by a caller in 3 s, 60 wakes a caller in an hour; the note at
 most 2 KB.
 
+The registrations (`/data/devices.json`) keep no address: a record's name is
+sha256("id|" address), its platform and token sealed (AES-GCM) with
+sha256("key|" address). The relay finds a record when an ask brings its
+address; the volume alone (the node's operator, the standby copies) tells
+nothing of who is registered, and reads one record only for an address
+already known. An old file with open addresses is sealed on the start.
+
 ## Build
 
 ```sh
@@ -70,5 +77,4 @@ standby copy gets `seed` and `relay.kv` with the rest of `/data`. Say's part
 goes into Say's build, never here: neither part signs anything alone.
 
 Not done yet: who may wake whom (now any caller may wake any registered
-address, within the limits), and Say's side (registering, waking, answering
-`cosign` requests).
+address, within the limits).
