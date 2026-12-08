@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/svanichkin/keyvault v0.1.0
-	github.com/svanichkin/ygg v0.7.0
+	github.com/svanichkin/ygg v0.7.1
 	github.com/yggdrasil-network/yggdrasil-go v0.5.15
 )
 
