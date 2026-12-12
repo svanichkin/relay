@@ -173,13 +173,13 @@ func run(ctx context.Context, st *status) error {
 		return err
 	}
 	where := fmt.Sprintf("[%s]:%d", node.Core.Address(), port)
-	log.Printf("[relay] on %s; %s; admins %d", where, keysNow, len(s.admins))
+	log.Printf("[relay] on %s; %s; admins %d; build %.7s", where, keysNow, len(s.admins), build)
 	st.set(func() string {
 		k := keysNow
 		if s.keys.Load() != nil {
 			k = "keys loaded"
 		}
-		return fmt.Sprintf("running on %s; %s; admins: %d", where, k, len(s.admins))
+		return fmt.Sprintf("running on %s; %s; admins: %d; build %.7s", where, k, len(s.admins), build)
 	})
 	go func() {
 		<-ctx.Done()
@@ -303,6 +303,10 @@ func (s *status) set(f func() string) {
 	s.now = f
 	s.mu.Unlock()
 }
+
+// build is the commit the relay was built from (the image's BUILD), shown
+// on its status page: which image Flux runs.
+var build = "dev"
 
 // statusAddr is the status page's address without RELAY_HTTP (a test's own).
 var statusAddr = ":8080"

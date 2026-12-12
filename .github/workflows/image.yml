@@ -27,6 +27,7 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
+          build-args: BUILD=${{ github.sha }}
           tags: |
             ghcr.io/svanichkin/say-relay:latest
             ghcr.io/svanichkin/say-relay:${{ github.sha }}

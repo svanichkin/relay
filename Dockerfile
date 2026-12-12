@@ -7,7 +7,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
-RUN CGO_ENABLED=0 go build -tags nobignum -trimpath -ldflags "-s -w" -o /relay .
+# BUILD: the commit (the workflow's), shown on /status.
+ARG BUILD=dev
+RUN CGO_ENABLED=0 go build -tags nobignum -trimpath -ldflags "-s -w -X main.build=${BUILD}" -o /relay .
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates
