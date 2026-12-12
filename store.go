@@ -65,9 +65,7 @@ func OpenStore(dir string) (*Store, error) {
 		if err := json.Unmarshal(v, &r); err != nil {
 			return nil, err
 		}
-		if s.recs[recName(k)], err = seal(k, r); err != nil {
-			return nil, err
-		}
+		s.recs[recName(k)] = seal(k, r)
 		old = true
 	}
 	if old {
@@ -99,17 +97,12 @@ func recAEAD(addr string) cipher.AEAD {
 
 // seal is r sealed for addr: nonce, then the sealed JSON; the name is the
 // additional data, so a record cannot be moved under another one.
-func seal(addr string, r Record) (string, error) {
-	p, err := json.Marshal(r)
-	if err != nil {
-		return "", err
-	}
+func seal(addr string, r Record) string {
+	p, _ := json.Marshal(r) // a Record always marshals
 	g := recAEAD(addr)
 	nonce := make([]byte, g.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(g.Seal(nonce, nonce, p, []byte(recName(addr)))), nil
+	rand.Read(nonce) // it never fails (Go 1.24: it crashes the program instead)
+	return base64.StdEncoding.EncodeToString(g.Seal(nonce, nonce, p, []byte(recName(addr))))
 }
 
 func open(addr, sealed string) (Record, bool) {
@@ -139,10 +132,7 @@ func (s *Store) Get(addr string) (Record, bool) {
 
 // Put keeps addr's record.
 func (s *Store) Put(addr string, r Record) error {
-	sealed, err := seal(addr, r)
-	if err != nil {
-		return err
-	}
+	sealed := seal(addr, r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.recs[recName(addr)] = sealed
@@ -164,13 +154,15 @@ func (s *Store) Delete(addr string) error {
 // saveLocked writes the file whole and renames it into place: a copy taken
 // over at any moment finds the old file or the new, never half of one.
 func (s *Store) saveLocked() error {
-	b, err := json.MarshalIndent(s.recs, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
+	b, _ := json.MarshalIndent(s.recs, "", "  ") // strings always marshal
+	return writeWhole(s.path, b)
+}
+
+// writeWhole writes b to path whole: into path.tmp, renamed into place.
+func writeWhole(path string, b []byte) error {
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return os.Rename(tmp, path)
 }

@@ -59,33 +59,43 @@ import (
 )
 
 func main() {
-	genkey := flag.Bool("genkey", false, "make a Yggdrasil key: the seed on stdout, its address on stderr")
-	put := flag.String("put", "", "send this relay.kv to the relay (with -to and -key)")
-	to := flag.String("to", "", "the relay's Yggdrasil address (with -put)")
-	key := flag.String("key", "", "the admin's seed file, from -genkey (with -put)")
-	port := flag.Int("port", 7700, "the relay's port (with -put)")
-	flag.Parse()
+	if err := cli(context.Background(), os.Args[1:]); err != nil {
+		fatal("[relay] ", err)
+	}
+}
+
+// fatal ends the program (a test's own).
+var fatal = log.Fatal
+
+// cli does what the flags say: -genkey, -put, or the relay itself.
+func cli(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("relay", flag.ContinueOnError)
+	genkey := fs.Bool("genkey", false, "make a Yggdrasil key: the seed on stdout, its address on stderr")
+	put := fs.String("put", "", "send this relay.kv to the relay (with -to and -key)")
+	to := fs.String("to", "", "the relay's Yggdrasil address (with -put)")
+	key := fs.String("key", "", "the admin's seed file, from -genkey (with -put)")
+	port := fs.Int("port", 7700, "the relay's port (with -put)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil // -h: the flags told
+		}
+		return err
+	}
 	switch {
 	case *genkey:
 		seed := newSeed()
 		fmt.Println(seed)
 		fmt.Fprintln(os.Stderr, "address:", seedAddr(seed))
+		return nil
 	case *put != "":
-		if err := putPart(*put, *to, *key, *port); err != nil {
-			log.Fatal("[relay] ", err)
-		}
-	default:
-		if err := run(); err != nil {
-			log.Fatal("[relay] ", err)
-		}
+		return putPart(*put, *to, *key, *port)
 	}
+	return run(ctx, &status{})
 }
 
 func newSeed() string {
 	seed := make([]byte, ed25519.SeedSize)
-	if _, err := rand.Read(seed); err != nil {
-		log.Fatal(err)
-	}
+	rand.Read(seed) // it never fails (Go 1.24: it crashes the program instead)
 	return base64.RawURLEncoding.EncodeToString(seed)
 }
 
@@ -108,10 +118,15 @@ func startNode(seed, name string) (*ygg.Node, error) {
 	if err := os.WriteFile(cfg, b, 0o600); err != nil {
 		return nil, err
 	}
-	return ygg.New(cfg)
+	return newNode(cfg)
 }
 
-func run() error {
+// newNode starts a Yggdrasil node from its config file (a test's own: nodes
+// of the loopback, not the internet's peers).
+var newNode = ygg.New
+
+// run is the relay, until ctx ends; st is its status page's.
+func run(ctx context.Context, st *status) error {
 	dir := envOr("RELAY_DATA", "/data")
 	port, err := strconv.Atoi(envOr("RELAY_PORT", "7700"))
 	if err != nil {
@@ -120,8 +135,11 @@ func run() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	st := &status{}
-	if addr := envOr("RELAY_HTTP", ":8080"); addr != "" {
+	addr, set := os.LookupEnv("RELAY_HTTP") // "" is none
+	if !set {
+		addr = statusAddr
+	}
+	if addr != "" {
 		go st.serve(addr)
 	}
 	seed, err := loadOrMakeSeed(dir)
@@ -163,7 +181,11 @@ func run() error {
 		}
 		return fmt.Sprintf("running on %s; %s; admins: %d", where, k, len(s.admins))
 	})
-	return s.Serve(l)
+	go func() {
+		<-ctx.Done()
+		l.Close()
+	}()
+	return s.Serve(l) // the listener closed as ctx ended, or the node gone
 }
 
 // loadOrMakeSeed reads dir/seed, or makes one on the first start: the
@@ -183,10 +205,7 @@ func loadOrMakeSeed(dir string) (string, error) {
 		return "", err
 	}
 	seed := newSeed()
-	if err := os.WriteFile(p+".tmp", []byte(seed+"\n"), 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(p+".tmp", p); err != nil {
+	if err := writeWhole(p, []byte(seed+"\n")); err != nil {
 		return "", err
 	}
 	log.Printf("[relay] a new seed made: address %s", seedAddr(seed))
@@ -204,10 +223,21 @@ func parseAdmins(v string) map[string]bool {
 	return m
 }
 
+// putPart waits putWait at most for the relay, dialling it every putRetry
+// (a test's own).
+var (
+	putWait  = 2 * time.Minute
+	putRetry = 3 * time.Second
+)
+
 // putPart sends file (relay.kv) to the relay at to, from the admin's key.
 func putPart(file, to, keyFile string, port int) error {
 	if net.ParseIP(to) == nil || keyFile == "" {
 		return errors.New("-put needs -to <the relay's address> and -key <the admin's seed file>")
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
 	}
 	part, err := keyvault.Read(file)
 	if err != nil {
@@ -215,10 +245,6 @@ func putPart(file, to, keyFile string, port int) error {
 	}
 	if part.Role != "relay" {
 		return errors.New(file + " is not the relay's part")
-	}
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return err
 	}
 	k, err := os.ReadFile(keyFile)
 	if err != nil {
@@ -234,7 +260,7 @@ func putPart(file, to, keyFile string, port int) error {
 		return err
 	}
 	defer node.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), putWait)
 	defer cancel()
 	var c net.Conn
 	for {
@@ -244,15 +270,13 @@ func putPart(file, to, keyFile string, port int) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("no way to %s: %w", to, err)
-		case <-time.After(3 * time.Second):
+		case <-time.After(putRetry):
 		}
 	}
 	x := cosign.NewConn(c)
 	defer x.Close()
 	m, _ := json.Marshal(message{Op: "put", Name: partName, Data: base64.StdEncoding.EncodeToString(b)})
-	if err := x.WriteControl(m); err != nil {
-		return err
-	}
+	x.WriteControl(m) // a line broken: the answer's read fails too
 	a, err := x.ReadControl(ctx)
 	if err != nil {
 		return err
@@ -280,19 +304,29 @@ func (s *status) set(f func() string) {
 	s.mu.Unlock()
 }
 
-func (s *status) serve(addr string) {
+// statusAddr is the status page's address without RELAY_HTTP (a test's own).
+var statusAddr = ":8080"
+
+// text is what the page says now.
+func (s *status) text() string {
+	s.mu.Lock()
+	f := s.now
+	s.mu.Unlock()
+	if f == nil {
+		return "starting"
+	}
+	return f()
+}
+
+// handler answers GET /status.
+func (s *status) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		f := s.now
-		s.mu.Unlock()
-		v := "starting"
-		if f != nil {
-			v = f()
-		}
-		fmt.Fprintln(w, v)
-	})
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, s.text()) })
+	return mux
+}
+
+func (s *status) serve(addr string) {
+	srv := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("[relay] status page: %v", srv.ListenAndServe())
 }
 

@@ -32,13 +32,15 @@ import (
 // (the provider token's signature with the whole key's public half) and
 // answers as told.
 type fakes struct {
-	t        *testing.T
-	ec       *stdecdsa.PublicKey
-	rk       *rsa.PublicKey
-	mu       sync.Mutex
-	apns     []string // data of the pushes Apple took
-	fcm      []string
-	apnsCode int
+	t          *testing.T
+	ec         *stdecdsa.PublicKey
+	rk         *rsa.PublicKey
+	mu         sync.Mutex
+	apns       []string // data of the pushes Apple took
+	fcm        []string
+	apnsCode   int
+	apnsReason string // with apnsCode ("Unregistered" if none)
+	tokenFail  bool   // Google's token endpoint refuses
 }
 
 func (f *fakes) handler(w http.ResponseWriter, r *http.Request) {
@@ -57,8 +59,12 @@ func (f *fakes) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if f.apnsCode != 0 {
+			reason := f.apnsReason
+			if reason == "" {
+				reason = "Unregistered"
+			}
 			w.WriteHeader(f.apnsCode)
-			w.Write([]byte(`{"reason":"Unregistered"}`))
+			w.Write([]byte(`{"reason":"` + reason + `"}`))
 			return
 		}
 		var p struct{ Say string }
@@ -66,7 +72,7 @@ func (f *fakes) handler(w http.ResponseWriter, r *http.Request) {
 		f.apns = append(f.apns, p.Say)
 	case r.URL.Path == "/token":
 		form, _ := url.ParseQuery(string(body))
-		if !verifyRS256(form.Get("assertion"), f.rk) || form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
+		if f.tokenFail || !verifyRS256(form.Get("assertion"), f.rk) || form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
 			http.Error(w, `{"error":"invalid_grant"}`, 400)
 			return
 		}

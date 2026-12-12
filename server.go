@@ -202,10 +202,8 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 		case errors.Is(err, errGone):
 			_ = s.store.Delete(to)
 			return errors.New("not registered")
-		case errors.Is(err, errAuth):
-			if k := s.keys.Load(); k != nil {
-				k.tokens.Drop(rec.Platform)
-			}
+		case errors.Is(err, errAuth): // a push made with keys: they are there
+			s.keys.Load().tokens.Drop(rec.Platform)
 		}
 		if err != nil {
 			log.Printf("[relay] wake of %s by %s: %v", to, caller, err)
