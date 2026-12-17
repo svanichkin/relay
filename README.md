@@ -5,7 +5,9 @@ address; a caller asks the relay to wake that address, and the relay pushes
 through APNs (a VoIP push) or FCM (a high-priority data message), with the
 caller's sealed note in it. The relay holds only its part of the push keys
 ([keyvault](https://github.com/svanichkin/keyvault)): each provider token is signed together with a caller's Say,
-an APNs token once in 40 minutes, a Google one once in its hour.
+an APNs token once in 40 minutes, a Google one once in its hour. An APNs
+signing Say ends and the relay checks: the party that ends a Lindell17
+signing must not be one anyone can play (the abort attack; `docs/protocol.md`).
 
 Protocol (JSON over a TCP stream on Yggdrasil, `cosign` frames; the caller is
 the stream's address):
@@ -21,14 +23,16 @@ the stream's address):
 `"minute"` (unix time / 60) and `"nonce"`, such that
 sha256(caller "|" op "|" minute "|" nonce as 8 bytes big-endian) begins with
 20 zero bits: some million hashes for the caller, one for the relay. A new
-Yggdrasil address costs nothing; an ask, then, does. `which` (at most 256
+Yggdrasil address costs nothing; an ask, then, does. Each work is taken
+once (Say starts its search at a random number). `which` (at most 256
 addresses, once in 10 s an address) tells which are phones it wakes: Say
 shows them as there.
 
 while a wake is answered the relay may send a `cosign` request: the caller
-answers it (`cosign.SayServe`) before the wake's answer comes. Limits: one
-wake of a device by a caller in 3 s, 60 wakes a caller in an hour; the note at
-most 2 KB.
+answers it (`cosign.SayServe`) before the wake's answer comes. Limits
+(`limits.go`): one wake of a device by a caller in 3 s, 60 wakes a caller in
+an hour; 6 wakes of one phone in a minute and 30 in an hour, all callers
+together; the note at most 2 KB.
 
 The registrations (`/data/devices.json`) keep no address: a record's name is
 sha256("id|" address), its platform and token sealed (AES-GCM) with
@@ -77,4 +81,6 @@ standby copy gets `seed` and `relay.kv` with the rest of `/data`. Say's part
 goes into Say's build, never here: neither part signs anything alone.
 
 Not done yet: who may wake whom (now any caller may wake any registered
-address, within the limits).
+address, within the limits). The whole protocol, the registration and the
+wake step by step, and what the relay does and does not protect against:
+[docs/protocol.md](docs/protocol.md).

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math/bits"
+	"math/rand/v2"
 	"strconv"
 	"time"
 )
@@ -48,10 +49,11 @@ func workOK(caller, op string, minute int64, nonce uint64, now time.Time) bool {
 	return zeroBits(workHash(caller, op, minute, nonce)) >= workBits
 }
 
-// makeWork finds the work for op (what Say does; here for the tests).
+// makeWork finds the work for op (what Say does; here for the tests),
+// from a random number on, as Say: each work is taken once (limits.go).
 func makeWork(caller, op string, now time.Time, need int) (int64, uint64) {
 	m := workMinute(now)
-	for n := uint64(0); ; n++ {
+	for n := rand.Uint64(); ; n++ {
 		if zeroBits(workHash(caller, op, m, n)) >= need {
 			return m, n
 		}

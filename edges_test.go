@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -181,7 +182,7 @@ func TestWakeRefused(t *testing.T) {
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "x"}); r.Op != "error" {
 		t.Fatal("woke with a token refused")
 	}
-	if s.keys.Load().tokens.apns != "" {
+	if s.keys.Load().tokens.apns.tok != "" {
 		t.Fatal("the refused token kept")
 	}
 	s.limit = newLimiter()
@@ -203,7 +204,7 @@ func TestTokens(t *testing.T) {
 	}
 	_, relay, _, _, _ := bare(t)
 	tk := newTokens(relay, nil)
-	tk.google, tk.googleEnd = "cached", time.Now().Add(time.Hour)
+	tk.google.tok, tk.google.renew, tk.google.end = "cached", time.Now().Add(time.Hour), time.Now().Add(time.Hour)
 	if g, err := tk.Google(ctx, nil); err != nil || g != "cached" {
 		t.Fatal("not the cached token")
 	}
@@ -218,21 +219,105 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+// A caller: one which in whichGap, one wake of a phone in pairGap,
+// callerHour wakes in an hour; the hour's old ones no longer count.
 func TestLimiter(t *testing.T) {
 	l := newLimiter()
 	now := time.Now()
-	l.allowWhich("a", now)
-	if !l.allowWhich("b", now.Add(whichGap)) || len(l.whiches) != 1 {
-		t.Fatal("the old which not forgotten")
+	if !l.allowWhich("a", now) || l.allowWhich("a", now.Add(whichGap-time.Second)) || !l.allowWhich("a", now.Add(whichGap)) {
+		t.Fatal("which: not once in whichGap")
 	}
-	l.hours["c"] = []time.Time{now.Add(-2 * time.Hour)}
+	l.callers["c"] = []time.Time{now.Add(-2 * time.Hour)}
 	for i := range callerHour {
+		// each phone its own, its wakes spread: only the caller's limit counts
 		if !l.allow("c", strings.Repeat("x", i+1), now) {
 			t.Fatalf("wake %d refused", i)
 		}
 	}
 	if l.allow("c", "other", now) {
 		t.Fatal("past the hour's wakes")
+	}
+	if !l.allow("c2", "x", now) || l.allow("c2", "x", now.Add(pairGap-time.Millisecond)) {
+		t.Fatal("pair: not once in pairGap")
+	}
+}
+
+// A phone: phoneMinute wakes in a minute and phoneHour in an hour, whoever
+// asks (a thousand addresses are one caller's for nothing).
+func TestPhoneLimit(t *testing.T) {
+	l := newLimiter()
+	now := time.Now()
+	caller := 0
+	wake := func(at time.Time) bool {
+		caller++
+		return l.allow(strings.Repeat("c", caller), "phone", at)
+	}
+	for i := range phoneMinute {
+		if !wake(now) {
+			t.Fatalf("wake %d refused", i)
+		}
+	}
+	if wake(now) {
+		t.Fatal("past the minute's wakes of a phone")
+	}
+	at := now.Add(time.Minute - 11*time.Second) // the first just past the minute
+	for range phoneHour - phoneMinute {
+		at = at.Add(11 * time.Second) // at most phoneMinute in any minute
+		if !wake(at) {
+			t.Fatal("a wake refused in the hour")
+		}
+	}
+	if wake(at.Add(time.Minute)) {
+		t.Fatal("past the hour's wakes of a phone")
+	}
+	if !wake(now.Add(time.Hour + time.Minute)) {
+		t.Fatal("the last hour's wakes still counted")
+	}
+}
+
+// Work is taken once: the same, again, is refused, by the same caller or
+// for the same op; other work is taken.
+func TestWorkSpent(t *testing.T) {
+	l := newLimiter()
+	now := time.Now()
+	m, n := makeWork("200::1", "wake", now, workBits)
+	if !l.spend("200::1", "wake", m, n, now) {
+		t.Fatal("good work refused")
+	}
+	if l.spend("200::1", "wake", m, n, now.Add(time.Second)) {
+		t.Fatal("work taken twice")
+	}
+	if l.spend("200::1", "wake", 0, 0, now) {
+		t.Fatal("no work taken")
+	}
+	m2, n2 := makeWork("200::1", "which", now, workBits)
+	if !l.spend("200::1", "which", m2, n2, now) {
+		t.Fatal("other work refused")
+	}
+}
+
+// What no longer counts is forgotten, once in sweepGap: the maps keep the
+// last hour's at most.
+func TestSweep(t *testing.T) {
+	l := newLimiter()
+	now := time.Now()
+	m, n := makeWork("200::1", "wake", now, workBits)
+	l.spend("200::1", "wake", m, n, now)
+	l.allowWhich("a", now)
+	l.allow("c", "phone", now)
+	l.allow("c", "phone2", now.Add(-30*time.Minute)) // within the hour later on
+	l.callers["old"] = []time.Time{now.Add(-2 * time.Hour)}
+	l.sweep(now.Add(sweepGap - time.Second)) // not yet
+	if len(l.whiches) != 1 || len(l.spent) != 1 {
+		t.Fatal("swept before sweepGap")
+	}
+	later := now.Add(31 * time.Minute)
+	l.sweep(later)
+	if len(l.pairs) != 0 || len(l.whiches) != 0 || len(l.spent) != 0 || l.callers["old"] != nil {
+		t.Fatalf("not forgotten: %d pairs, %d whiches, %d minutes of work, %v", len(l.pairs), len(l.whiches), len(l.spent), l.callers["old"])
+	}
+	if len(l.callers["c"]) != 1 || len(l.phones["phone"]) != 1 || l.phones["phone2"] != nil {
+		t.Fatalf("the hour's: %v %v %v", l.callers["c"], l.phones["phone"], l.phones["phone2"])
 	}
 }
 
@@ -299,5 +384,64 @@ func TestStatusPage(t *testing.T) {
 	st.handler().ServeHTTP(w, httptest.NewRequest("GET", "/status", nil))
 	if strings.TrimSpace(w.Body.String()) != "running" {
 		t.Fatal(w.Body.String())
+	}
+}
+
+// A provider token: made when old; while one is being made the old one
+// serves the other wakes, which do not wait; a making that fails leaves
+// the old one in use while Apple or Google still take it.
+func TestCachedToken(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	clock := func() time.Time { return now }
+	c := newCached()
+	made := 0
+	mk := func(tok string, err error) func(time.Time) (string, time.Time, time.Time, error) {
+		return func(at time.Time) (string, time.Time, time.Time, error) {
+			made++
+			return tok, at.Add(time.Minute), at.Add(2 * time.Minute), err
+		}
+	}
+	if _, err := c.get(ctx, clock, mk("", errors.New("no Say"))); err == nil {
+		t.Fatal("a token with none made")
+	}
+	if tok, err := c.get(ctx, clock, mk("one", nil)); tok != "one" || err != nil {
+		t.Fatal(tok, err)
+	}
+	if tok, _ := c.get(ctx, clock, mk("two", nil)); tok != "one" || made != 2 {
+		t.Fatal("a fresh token made again:", tok, made)
+	}
+
+	now = now.Add(90 * time.Second) // old, still taken
+	if tok, err := c.get(ctx, clock, mk("", errors.New("spoilt"))); tok != "one" || err != nil {
+		t.Fatal("a failed making took the old token away:", tok, err)
+	}
+	c.making <- struct{}{} // another wake making one
+	if tok, err := c.get(ctx, clock, mk("x", nil)); tok != "one" || err != nil {
+		t.Fatal("waited for another's making with a token that serves:", tok, err)
+	}
+
+	now = now.Add(time.Minute) // no longer taken: wait for the making
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.get(short, clock, mk("x", nil)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("not waiting for the making:", err)
+	}
+	got := make(chan string)
+	go func() {
+		tok, _ := c.get(ctx, clock, mk("mine", nil))
+		got <- tok
+	}()
+	time.Sleep(20 * time.Millisecond)
+	c.mu.Lock() // the other making ends: its token
+	c.tok, c.renew, c.end = "theirs", now.Add(time.Minute), now.Add(2*time.Minute)
+	c.mu.Unlock()
+	<-c.making
+	if tok := <-got; tok != "theirs" {
+		t.Fatal("made again after waiting for one made:", tok)
+	}
+	c.drop()
+	if tok, _ := c.get(ctx, clock, mk("new", nil)); tok != "new" {
+		t.Fatal("a dropped token used:", tok)
 	}
 }

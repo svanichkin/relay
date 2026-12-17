@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +25,8 @@ import (
 //	→ {"op":"wake","to":"200:…","data":"…"}  data: opaque, ≤ maxData
 //	→ {"op":"which","addrs":["200:…",…]}  ≤ maxWhich; ← {"op":"ok","addrs":[the registered ones]}
 //
-// which and wake carry work (work.go: "minute", "nonce").
+// which and wake carry work (work.go: "minute", "nonce"), each work taken
+// once (limits.go).
 //
 //	→ {"op":"put","name":"relay.kv","data":"<base64>"}  admins only (RELAY_ADMIN)
 //	← {"op":"ok"} | {"op":"error","error":"…"}
@@ -53,6 +53,8 @@ const (
 	idle        = 2 * time.Minute  // a connection quiet this long is closed
 	pairGap     = 3 * time.Second  // one wake of a device by a caller this often
 	callerHour  = 60               // wakes a caller may ask in an hour
+	phoneMinute = 6                // wakes of one phone in a minute, all callers together
+	phoneHour   = 30               // and in an hour
 	pushTimeout = 20 * time.Second // a wake, its token's making included
 	maxPut      = 64 << 10         // relay.kv is some 7 KB
 	maxWhich    = 256              // addresses in one which
@@ -154,7 +156,7 @@ func (s *Server) handle(c net.Conn) {
 			return
 		}
 		reply := message{Op: "ok"}
-		if (m.Op == "which" || m.Op == "wake") && !workOK(caller, m.Op, m.Minute, m.Nonce, timeNow()) {
+		if (m.Op == "which" || m.Op == "wake") && !s.limit.spend(caller, m.Op, m.Minute, m.Nonce, timeNow()) {
 			reply = message{Op: "error", Error: "no work"}
 		} else if m.Op == "which" {
 			addrs, err := s.which(caller, m.Addrs)
@@ -188,7 +190,7 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 		if to == "" || len(m.Data) > maxData {
 			return errors.New("bad wake")
 		}
-		if !s.limit.allow(caller, to, time.Now()) {
+		if !s.limit.allow(caller, to, timeNow()) {
 			return errors.New("too many wakes")
 		}
 		rec, ok := s.store.Get(to)
@@ -221,7 +223,7 @@ func (s *Server) which(caller string, addrs []string) ([]string, error) {
 	if len(addrs) > maxWhich {
 		return nil, errors.New("too many addresses")
 	}
-	if !s.limit.allowWhich(caller, time.Now()) {
+	if !s.limit.allowWhich(caller, timeNow()) {
 		return nil, errors.New("too many asks")
 	}
 	var out []string
@@ -271,55 +273,4 @@ func addrOf(a net.Addr) string {
 		return ""
 	}
 	return ip.String()
-}
-
-// limiter keeps callers from waking too often: a device by one caller once
-// in pairGap, and callerHour wakes a caller in an hour.
-type limiter struct {
-	mu      sync.Mutex
-	pairs   map[[2]string]time.Time
-	hours   map[string][]time.Time
-	whiches map[string]time.Time
-}
-
-func newLimiter() *limiter {
-	return &limiter{pairs: map[[2]string]time.Time{}, hours: map[string][]time.Time{}, whiches: map[string]time.Time{}}
-}
-
-// allowWhich lets a caller ask which once in whichGap.
-func (l *limiter) allowWhich(caller string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if t, ok := l.whiches[caller]; ok && now.Sub(t) < whichGap {
-		return false
-	}
-	for c, t := range l.whiches { // forget the old: the map stays small
-		if now.Sub(t) >= whichGap {
-			delete(l.whiches, c)
-		}
-	}
-	l.whiches[caller] = now
-	return true
-}
-
-func (l *limiter) allow(caller, to string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	k := [2]string{caller, to}
-	if t, ok := l.pairs[k]; ok && now.Sub(t) < pairGap {
-		return false
-	}
-	recent := l.hours[caller][:0]
-	for _, t := range l.hours[caller] {
-		if now.Sub(t) < time.Hour {
-			recent = append(recent, t)
-		}
-	}
-	if len(recent) >= callerHour {
-		l.hours[caller] = recent
-		return false
-	}
-	l.pairs[k] = now
-	l.hours[caller] = append(recent, now)
-	return true
 }
