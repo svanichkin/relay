@@ -25,7 +25,7 @@ import (
 //	→ {"op":"wake","to":"200:…","data":"…"}  data: opaque, ≤ maxData
 //	→ {"op":"which","addrs":["200:…",…]}  ≤ maxWhich; ← {"op":"ok","addrs":[the registered ones]}
 //
-// which and wake carry work (work.go: "minute", "nonce"), each work taken
+// which and wake carry work (sayproto's work: "minute", "nonce"), each work taken
 // once (limits.go).
 //
 //	→ {"op":"put","name":"relay.kv","data":"<base64>"}  admins only (RELAY_ADMIN)
@@ -42,7 +42,7 @@ type message struct {
 	To       string   `json:"to,omitempty"`
 	Name     string   `json:"name,omitempty"`
 	Addrs    []string `json:"addrs,omitempty"`
-	Minute   int64    `json:"minute,omitempty"` // which, wake: the work's (work.go)
+	Minute   int64    `json:"minute,omitempty"` // which, wake: the work's (sayproto's work)
 	Nonce    uint64   `json:"nonce,omitempty"`
 	Data     string   `json:"data,omitempty"`
 	Error    string   `json:"error,omitempty"`

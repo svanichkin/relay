@@ -26,6 +26,8 @@ import (
 	"github.com/svanichkin/keyvault/cosign"
 	"github.com/svanichkin/keyvault/ecdsa2p"
 	"github.com/svanichkin/keyvault/rsa2p"
+
+	"github.com/svanichkin/sayproto/work"
 )
 
 // fakes stands for Apple and Google: it checks what comes as they would
@@ -182,7 +184,7 @@ func dial(t *testing.T, addr string, say *keyvault.Party) *client {
 func (c *client) ask(m message) message {
 	c.t.Helper()
 	if (m.Op == "which" || m.Op == "wake") && m.Nonce == 0 && m.Minute == 0 {
-		m.Minute, m.Nonce = makeWork("127.0.0.1", m.Op, timeNow(), workBits)
+		m.Minute, m.Nonce = work.Find("127.0.0.1", m.Op, timeNow(), work.Bits)
 	}
 	b, _ := json.Marshal(m)
 	if err := c.x.WriteControl(b); err != nil {
@@ -335,11 +337,11 @@ func TestWork(t *testing.T) {
 	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: 1, Nonce: 1}); r.Error != "no work" {
 		t.Fatal("which without work:", r)
 	}
-	m, n := makeWork("127.0.0.2", "which", timeNow(), workBits)
+	m, n := work.Find("127.0.0.2", "which", timeNow(), work.Bits)
 	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: m, Nonce: n}); r.Error != "no work" {
 		t.Fatal("another's work taken:", r)
 	}
-	m, n = makeWork("127.0.0.1", "wake", timeNow(), workBits)
+	m, n = work.Find("127.0.0.1", "wake", timeNow(), work.Bits)
 	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: m, Nonce: n}); r.Error != "no work" {
 		t.Fatal("a wake's work taken for which:", r)
 	}

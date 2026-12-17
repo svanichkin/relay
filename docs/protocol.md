@@ -9,7 +9,7 @@ Parts 1–11 are what the relay and Say do (the code: this repository,
 `keyvault`, `saycore/network/relay`, `saycore/api`, the apps in
 `say/mobile`). Part 12 gives each talk with the relay by roles: who does what, with which key.
 Part 13 is proposed: the relay as a node that answers `WHO`
-(`saycore/docs/asking.md`). Part 14: what the relay protects against, and
+(`sayproto/docs/asking.md`). Part 14: what the relay protects against, and
 what it does not.
 
 ## 1. The parties
@@ -323,7 +323,7 @@ wakes them first.
 | 2 | A phone that answered `PING` lately is called first; woken only if its call does not ring within 2 s (its Say went to sleep since) |
 | 3 | `wake` to the relay, with the note (part 7). The relay not reached: again every 1 s, up to 25 s in all. Reached, it is asked once (the push may have gone, its answer lost) |
 | 4 | Meanwhile the call: `HELLO` to the phone again and again, 1 s, 2 s, then every 3 s apart, up to 45 s, until its Say answers `RING` |
-| 5 | Then as any call: `RING`, `OK` or `DECLINED` (`saycore/docs/protocol.md`) |
+| 5 | Then as any call: `RING`, `OK` or `DECLINED` (`sayproto/docs/protocol.md`) |
 
 A person's several devices are woken and called at once; the first to
 answer is the call, the others stop ringing (`DialAll`).
@@ -515,7 +515,7 @@ The relay's part ends at the push.
 3. **Say** starts its core, joins Yggdrasil, listens on 7777.
 4. **Caller → phone:** `HELLO …` (one of its knocks); **phone → caller:**
    `RING`; the user answers: `OK` or `DECLINED`
-   (`saycore/docs/protocol.md`).
+   (`sayproto/docs/protocol.md`).
 
 ### 12.10. The admin gives the relay its part
 
@@ -546,7 +546,7 @@ Whatever the relay answers, the caller goes on calling the phone up to
 
 ## 13. Proposed: the relay answers WHO (protocol 25)
 
-`saycore/docs/asking.md` adds `WHO`: any node says what it is and what it
+`sayproto/docs/asking.md` adds `WHO`: any node says what it is and what it
 can do now. The relay becomes such a node, and callers knock with `WHO`
 instead of calls.
 

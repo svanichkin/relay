@@ -3,6 +3,8 @@ package main
 import (
 	"sync"
 	"time"
+
+	"github.com/svanichkin/sayproto/work"
 )
 
 // sweepGap is how often the limiter forgets what is too old to count.
@@ -28,33 +30,23 @@ type limiter struct {
 	callers map[string][]time.Time // the wakes each caller asked, the last hour's
 	phones  map[string][]time.Time // the wakes of each phone, the last hour's
 	whiches map[string]time.Time
-	spent   map[int64]map[[32]byte]bool // the work taken, by its minute
+	spent   work.Spent // the work taken, each once
 	swept   time.Time
 }
 
 func newLimiter() *limiter {
 	return &limiter{pairs: map[[2]string]time.Time{}, callers: map[string][]time.Time{}, phones: map[string][]time.Time{},
-		whiches: map[string]time.Time{}, spent: map[int64]map[[32]byte]bool{}}
+		whiches: map[string]time.Time{}}
 }
 
-// spend takes a caller's work for op: right, of now's minutes (workOK),
-// and not taken before.
+// spend takes a caller's work for op (sayproto's work, of work.Bits): right,
+// of now's minutes, and not taken before. Spent forgets the minutes no
+// longer taken itself.
 func (l *limiter) spend(caller, op string, minute int64, nonce uint64, now time.Time) bool {
-	if !workOK(caller, op, minute, nonce, now) {
-		return false
-	}
-	h := workHash(caller, op, minute, nonce)
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.sweep(now)
-	if l.spent[minute][h] {
-		return false
-	}
-	if l.spent[minute] == nil {
-		l.spent[minute] = map[[32]byte]bool{}
-	}
-	l.spent[minute][h] = true
-	return true
+	l.mu.Unlock()
+	return l.spent.Take(caller, op, minute, nonce, now, work.Bits)
 }
 
 // allowWhich lets a caller ask which once in whichGap.
@@ -129,11 +121,6 @@ func (l *limiter) sweep(now time.Time) {
 	for c, t := range l.whiches {
 		if now.Sub(t) >= whichGap {
 			delete(l.whiches, c)
-		}
-	}
-	for m := range l.spent {
-		if m < workMinute(now)-1 { // no longer taken (workOK)
-			delete(l.spent, m)
 		}
 	}
 }

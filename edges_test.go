@@ -16,6 +16,8 @@ import (
 
 	"github.com/svanichkin/keyvault"
 	"github.com/svanichkin/keyvault/cosign"
+
+	"github.com/svanichkin/sayproto/work"
 )
 
 // answering is a server that answers every request with code and body.
@@ -280,7 +282,7 @@ func TestPhoneLimit(t *testing.T) {
 func TestWorkSpent(t *testing.T) {
 	l := newLimiter()
 	now := time.Now()
-	m, n := makeWork("200::1", "wake", now, workBits)
+	m, n := work.Find("200::1", "wake", now, work.Bits)
 	if !l.spend("200::1", "wake", m, n, now) {
 		t.Fatal("good work refused")
 	}
@@ -290,7 +292,7 @@ func TestWorkSpent(t *testing.T) {
 	if l.spend("200::1", "wake", 0, 0, now) {
 		t.Fatal("no work taken")
 	}
-	m2, n2 := makeWork("200::1", "which", now, workBits)
+	m2, n2 := work.Find("200::1", "which", now, work.Bits)
 	if !l.spend("200::1", "which", m2, n2, now) {
 		t.Fatal("other work refused")
 	}
@@ -301,20 +303,25 @@ func TestWorkSpent(t *testing.T) {
 func TestSweep(t *testing.T) {
 	l := newLimiter()
 	now := time.Now()
-	m, n := makeWork("200::1", "wake", now, workBits)
+	m, n := work.Find("200::1", "wake", now, work.Bits)
 	l.spend("200::1", "wake", m, n, now)
 	l.allowWhich("a", now)
 	l.allow("c", "phone", now)
 	l.allow("c", "phone2", now.Add(-30*time.Minute)) // within the hour later on
 	l.callers["old"] = []time.Time{now.Add(-2 * time.Hour)}
 	l.sweep(now.Add(sweepGap - time.Second)) // not yet
-	if len(l.whiches) != 1 || len(l.spent) != 1 {
+	if len(l.whiches) != 1 || l.spent.Len() != 1 {
 		t.Fatal("swept before sweepGap")
 	}
 	later := now.Add(31 * time.Minute)
 	l.sweep(later)
-	if len(l.pairs) != 0 || len(l.whiches) != 0 || len(l.spent) != 0 || l.callers["old"] != nil {
-		t.Fatalf("not forgotten: %d pairs, %d whiches, %d minutes of work, %v", len(l.pairs), len(l.whiches), len(l.spent), l.callers["old"])
+	if len(l.pairs) != 0 || len(l.whiches) != 0 || l.callers["old"] != nil {
+		t.Fatalf("not forgotten: %d pairs, %d whiches, %v", len(l.pairs), len(l.whiches), l.callers["old"])
+	}
+	// The work of old minutes is forgotten as new work is taken.
+	m2, n2 := work.Find("200::1", "wake", later, work.Bits)
+	if !l.spend("200::1", "wake", m2, n2, later) || l.spent.Len() != 1 {
+		t.Fatal("old work kept:", l.spent.Len())
 	}
 	if len(l.callers["c"]) != 1 || len(l.phones["phone"]) != 1 || l.phones["phone2"] != nil {
 		t.Fatalf("the hour's: %v %v %v", l.callers["c"], l.phones["phone"], l.phones["phone2"])
@@ -368,9 +375,6 @@ func TestSeedEdges(t *testing.T) {
 	}
 	if seedAddr("!!") != "" || seedAddr("AAAA") != "" {
 		t.Fatal("a seed of nonsense")
-	}
-	if zeroBits([32]byte{}) != 256 {
-		t.Fatal("all zero")
 	}
 }
 

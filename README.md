@@ -19,7 +19,7 @@ the stream's address):
     → {"op":"put","name":"relay.kv","data":"<base64>"}   only from RELAY_ADMIN's addresses
     ← {"op":"ok"} | {"op":"error","error":"…"}
 
-`which` and `wake` carry work, as Reticulum's stamps do (`work.go`):
+`which` and `wake` carry work, as Reticulum's stamps do (`github.com/svanichkin/sayproto/work`):
 `"minute"` (unix time / 60) and `"nonce"`, such that
 sha256(caller "|" op "|" minute "|" nonce as 8 bytes big-endian) begins with
 20 zero bits: some million hashes for the caller, one for the relay. A new
