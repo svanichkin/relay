@@ -41,6 +41,14 @@ address; the volume alone (the node's operator, the standby copies) tells
 nothing of who is registered, and reads one record only for an address
 already known. An old file with open addresses is sealed on the start.
 
+One device, one record: a phone whose address changed (its keys made anew)
+registers its token from the new address, and the old address's record
+goes, so no one is told the old address is a phone the relay wakes.
+`/data/tokens.json` files each token under sha256("tok|" platform "|"
+token): the name of the record holding it and when it was registered, no
+address and no token. A record from before it is filed when its address
+is next asked about; of two with one token the later registered stays.
+
 ## Build
 
 ```sh

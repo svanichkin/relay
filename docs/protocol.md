@@ -272,6 +272,7 @@ on the standby ones.
 | `seed` | the relay's Yggdrasil key; made on its first start |
 | `relay.kv` | the relay's part of the push keys; put by an admin |
 | `devices.json` | the registrations |
+| `tokens.json` | which record holds each token: `sha256("tok|" platform "|" token)` → the record's name and its time; one device, one record |
 
 **No address is kept**, in the file or in memory:
 
@@ -394,7 +395,9 @@ closes.
    address's, and no one else can write it.
 5. **Relay** checks the platform and the token; seals `{platform, token,
    sandbox, time}` with AES-GCM, key `sha256("key|" address)`, under the
-   name `sha256("id|" address)`; writes `devices.json` whole.
+   name `sha256("id|" address)`; a record of another address holding the
+   same token (this phone's address before) is deleted; writes
+   `devices.json` and `tokens.json` whole.
 6. **Relay → Say:** `[0|0|…] {"op":"ok"}`.
 7. **Say** closes; Settings → Diagnostics: registered.
 

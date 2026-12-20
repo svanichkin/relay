@@ -33,16 +33,37 @@ type Record struct {
 // alone, or the folder with the seed and relay.kv, tells nothing of who is
 // registered or of their tokens, and an address known is needed to read
 // its one record.
+//
+// One device, one record: a phone whose address changed (its keys made
+// anew) registers its token again from the new one, and the record of the
+// old address goes. For that tokens.json keeps, by sha256("tok|" platform
+// "|" token), the name of the record holding the token and when it was
+// registered: no address and no token in it either. A record from before
+// it is filed there when its address is next asked about; of two with one
+// token the later registered stays.
 type Store struct {
-	mu   sync.Mutex
-	path string
-	recs map[string]string // name (hex) → sealed record (base64)
+	mu     sync.Mutex
+	path   string
+	recs   map[string]string // name (hex) → sealed record (base64)
+	tokens map[string]held   // token's name (hex) → the record holding it
+}
+
+// held is the record a token is in: its name, when it was registered.
+type held struct {
+	Name    string    `json:"n"`
+	Updated time.Time `json:"u"`
 }
 
 // OpenStore reads dir/devices.json (none yet: empty). A file of the old
 // form (records under open addresses) is sealed and written again.
 func OpenStore(dir string) (*Store, error) {
-	s := &Store{path: filepath.Join(dir, "devices.json"), recs: map[string]string{}}
+	s := &Store{path: filepath.Join(dir, "devices.json"), recs: map[string]string{}, tokens: map[string]held{}}
+	if b, err := os.ReadFile(s.tokensPath()); err == nil {
+		_ = json.Unmarshal(b, &s.tokens) // a broken index: filed again as addresses are asked about
+		if s.tokens == nil {
+			s.tokens = map[string]held{}
+		}
+	}
 	b, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, os.MkdirAll(dir, 0o700)
@@ -119,23 +140,58 @@ func open(addr, sealed string) (Record, bool) {
 	return r, json.Unmarshal(p, &r) == nil
 }
 
-// Get is addr's record.
+func (s *Store) tokensPath() string { return filepath.Join(filepath.Dir(s.path), "tokens.json") }
+
+// tokName is the name a token is filed under.
+func tokName(r Record) string {
+	h := sha256.Sum256([]byte("tok|" + r.Platform + "|" + r.Token))
+	return hex.EncodeToString(h[:])
+}
+
+// Get is addr's record. Its token held by a record registered later (the
+// device's address since), it is gone; not filed yet, it is filed now.
 func (s *Store) Get(addr string) (Record, bool) {
 	s.mu.Lock()
-	sealed, ok := s.recs[recName(addr)]
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	n := recName(addr)
+	sealed, ok := s.recs[n]
 	if !ok {
 		return Record{}, false
 	}
-	return open(addr, sealed)
+	r, ok := open(addr, sealed)
+	if !ok {
+		return Record{}, false
+	}
+	k := tokName(r)
+	switch h, has := s.tokens[k]; {
+	case has && h.Name == n:
+		return r, true
+	case has && h.Updated.After(r.Updated):
+		delete(s.recs, n)
+		_ = s.saveLocked()
+		return Record{}, false
+	case has:
+		delete(s.recs, h.Name)
+	}
+	s.tokens[k] = held{n, r.Updated}
+	_ = s.saveLocked()
+	return r, true
 }
 
-// Put keeps addr's record.
+// Put keeps addr's record; another holding its token goes (the device's
+// address before).
 func (s *Store) Put(addr string, r Record) error {
 	sealed := seal(addr, r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.recs[recName(addr)] = sealed
+	n := recName(addr)
+	s.unfileLocked(addr, n)
+	k := tokName(r)
+	if h, ok := s.tokens[k]; ok && h.Name != n {
+		delete(s.recs, h.Name)
+	}
+	s.recs[n] = sealed
+	s.tokens[k] = held{n, r.Updated}
 	return s.saveLocked()
 }
 
@@ -147,15 +203,30 @@ func (s *Store) Delete(addr string) error {
 	if _, ok := s.recs[n]; !ok {
 		return nil
 	}
+	s.unfileLocked(addr, n)
 	delete(s.recs, n)
 	return s.saveLocked()
+}
+
+// unfileLocked takes addr's token (its record named n) out of the index,
+// where it is filed under that record.
+func (s *Store) unfileLocked(addr, n string) {
+	if r, ok := open(addr, s.recs[n]); ok {
+		if k := tokName(r); s.tokens[k].Name == n {
+			delete(s.tokens, k)
+		}
+	}
 }
 
 // saveLocked writes the file whole and renames it into place: a copy taken
 // over at any moment finds the old file or the new, never half of one.
 func (s *Store) saveLocked() error {
 	b, _ := json.MarshalIndent(s.recs, "", "  ") // strings always marshal
-	return writeWhole(s.path, b)
+	if err := writeWhole(s.path, b); err != nil {
+		return err
+	}
+	t, _ := json.MarshalIndent(s.tokens, "", "  ") // nor does the index fail to
+	return writeWhole(s.tokensPath(), t)
 }
 
 // writeWhole writes b to path whole: into path.tmp, renamed into place.
