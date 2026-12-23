@@ -120,7 +120,7 @@ func TestServerEdges(t *testing.T) {
 	ctx := context.Background()
 	for _, m := range []message{
 		{Op: "register", Platform: "nonesuch", Token: "t"},
-		{Op: "wake", To: "127.0.0.1"},
+		{Op: "wake", To: "nonsense"},
 		{Op: "nonesuch"},
 	} {
 		if s.do(nil, "127.0.0.1", m) == nil {
@@ -221,14 +221,10 @@ func TestTokens(t *testing.T) {
 	}
 }
 
-// A caller: one which in whichGap, one wake of a phone in pairGap,
-// callerHour wakes in an hour; the hour's old ones no longer count.
+// A caller: one wake of a phone in pairGap, callerHour wakes in an hour; the hour's old ones no longer count.
 func TestLimiter(t *testing.T) {
 	l := newLimiter()
 	now := time.Now()
-	if !l.allowWhich("a", now) || l.allowWhich("a", now.Add(whichGap-time.Second)) || !l.allowWhich("a", now.Add(whichGap)) {
-		t.Fatal("which: not once in whichGap")
-	}
 	l.callers["c"] = []time.Time{now.Add(-2 * time.Hour)}
 	for i := range callerHour {
 		// each phone its own, its wakes spread: only the caller's limit counts
@@ -292,8 +288,8 @@ func TestWorkSpent(t *testing.T) {
 	if l.spend("200::1", "wake", 0, 0, now) {
 		t.Fatal("no work taken")
 	}
-	m2, n2 := work.Find("200::1", "which", now, work.Bits)
-	if !l.spend("200::1", "which", m2, n2, now) {
+	m2, n2 := work.Find("200::1", "other", now, work.Bits)
+	if !l.spend("200::1", "other", m2, n2, now) {
 		t.Fatal("other work refused")
 	}
 }
@@ -305,18 +301,17 @@ func TestSweep(t *testing.T) {
 	now := time.Now()
 	m, n := work.Find("200::1", "wake", now, work.Bits)
 	l.spend("200::1", "wake", m, n, now)
-	l.allowWhich("a", now)
 	l.allow("c", "phone", now)
 	l.allow("c", "phone2", now.Add(-30*time.Minute)) // within the hour later on
 	l.callers["old"] = []time.Time{now.Add(-2 * time.Hour)}
 	l.sweep(now.Add(sweepGap - time.Second)) // not yet
-	if len(l.whiches) != 1 || l.spent.Len() != 1 {
+	if len(l.pairs) != 2 || l.spent.Len() != 1 {
 		t.Fatal("swept before sweepGap")
 	}
 	later := now.Add(31 * time.Minute)
 	l.sweep(later)
-	if len(l.pairs) != 0 || len(l.whiches) != 0 || l.callers["old"] != nil {
-		t.Fatalf("not forgotten: %d pairs, %d whiches, %v", len(l.pairs), len(l.whiches), l.callers["old"])
+	if len(l.pairs) != 0 || l.callers["old"] != nil {
+		t.Fatalf("not forgotten: %d pairs, %v", len(l.pairs), l.callers["old"])
 	}
 	// The work of old minutes is forgotten as new work is taken.
 	m2, n2 := work.Find("200::1", "wake", later, work.Bits)

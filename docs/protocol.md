@@ -17,7 +17,7 @@ what it does not.
 | Party | What it does |
 | --- | --- |
 | **Phone** | Say on iPhone or Android. Registers its push token; woken by a push, starts its Say and takes the call |
-| **Caller** | any Say. Asks which addresses are phones; asks for a phone to be woken |
+| **Caller** | any Say. Asks for the devices it calls to be woken |
 | **Relay** | this program, on Flux. Keeps the tokens, sends the pushes |
 | **Apple, Google** | carry the push to the phone |
 | **Admin** | puts the relay's part of the push keys (`relay.kv`) |
@@ -66,8 +66,8 @@ connection, unanswered.
 | --- | --- | --- | --- |
 | `register` | a phone | `platform`: `apns` or `fcm`; `token`: the push token (≤ 512 bytes); `sandbox`: APNs' development server | `ok`; `error: bad registration` |
 | `unregister` | a phone | — | `ok` |
-| `which` | anyone | `addrs`: up to 256 addresses; `minute`, `nonce`: work (part 4) | `ok` with `addrs`: those registered |
-| `wake` | anyone | `to`: the phone's address; `data`: a note for the phone, ≤ 2 KiB (part 7); `minute`, `nonce`: work | `ok` once the push is accepted by Apple or Google |
+| `ping` | anyone | — | `ok`: the relay is there |
+| `wake` | anyone | `to`: the phone's address; `data`: a note for the phone, ≤ 2 KiB (part 7); `minute`, `nonce`: work (part 4) | `ok` once the push is accepted by Apple or Google; `ok` too where nothing is registered |
 | `put` | an admin | `name`: `relay.kv`; `data`: the file, base64, ≤ 64 KiB | `ok` once checked and in use |
 
 ### 3.1. `register`
@@ -82,11 +82,10 @@ connection, unanswered.
 
 The stream's address's record is deleted.
 
-### 3.3. `which`
+### 3.3. `ping`
 
-- Tells which of the addresses asked are registered: phones the relay
-  wakes. Nothing else (no platform, no token).
-- One `which` per caller every 10 s; at most 256 addresses; carries work.
+Answered `ok`, nothing else. Which addresses are phones is told to no one:
+the `which` that Say before protocol 25 asked by is gone (`unknown op`).
 
 ### 3.4. `wake`
 
@@ -95,12 +94,13 @@ The stream's address's record is deleted.
 2. Limits (part 5): one wake of the same phone by the same caller every
    3 s; 60 wakes per caller per hour; 6 wakes of one phone per minute and
    30 per hour, all callers together.
-3. Finds `to`'s record: none, `error: not registered`.
+3. Finds `to`'s record: none, `ok`, as if woken: the answer does not tell a
+   phone from a computer (how long it took still may).
 4. Makes a provider token if the one it has is old, signing it with the
    caller (part 6); while another wake is making one, uses the old one.
 5. Sends the push (part 8), waiting up to 20 s in all.
-6. Apple or Google says the token is dead: the record is deleted,
-   `error: not registered`. The provider token refused: it is dropped (the
+6. Apple or Google says the token is dead: the record is deleted, `ok`.
+   The provider token refused: it is dropped (the
    next wake makes another), `error: push failed`. Any other failure:
    `error: push failed`.
 
@@ -115,12 +115,9 @@ Until it is there the relay registers phones but wakes none.
 | `error` | Request | Means |
 | --- | --- | --- |
 | `bad registration` | `register` | platform or token not valid |
-| `no work` | `which`, `wake` | the work is missing, wrong, of another minute, or taken before |
-| `too many addresses` | `which` | more than 256 |
-| `too many asks` | `which` | again within 10 s |
+| `no work` | `wake` | the work is missing, wrong, of another minute, or taken before |
 | `bad wake` | `wake` | `to` not an address, or `data` too long |
 | `too many wakes` | `wake` | a limit of the caller's or of the phone's (part 5) |
-| `not registered` | `wake` | no record for `to`, or its token dead |
 | `push failed` | `wake` | Apple or Google refused or did not answer; or no keys yet |
 | `not an admin`, `only relay.kv`, `bad file` | `put` | |
 | `unknown op` | any | |
@@ -128,7 +125,7 @@ Until it is there the relay registers phones but wakes none.
 ## 4. Work
 
 A Yggdrasil address costs nothing to make, so a limit per address alone
-stops no one. `which` and `wake` therefore cost the caller some work, as
+stops no one. A `wake` therefore costs the caller some work, as
 Reticulum's stamps do:
 
 ```
@@ -151,7 +148,6 @@ minute (two devices of a person woken, a second call) find two works.
 
 | | |
 | --- | --- |
-| `which` | one per caller every 10 s, ≤ 256 addresses |
 | `wake`, per caller | one per caller and phone every 3 s; 60 per caller per hour |
 | `wake`, per phone | 6 per minute and 30 per hour, all callers together |
 | work | each taken once |
@@ -280,7 +276,7 @@ on the standby ones.
 - its content (platform, token, sandbox, time) is sealed with AES-GCM, the
   key `sha256("key|" address)`, the name as additional data (a record
   cannot be moved under another name);
-- the relay learns an address from a request (`register`, `which`, `wake`)
+- the relay learns an address from a request (`register`, `wake`)
   and finds its record then.
 
 The file alone, or the whole folder, tells nothing of who is registered or
@@ -306,13 +302,11 @@ registers again at every start anyway.
 
 ## 11. Waking a phone for a call
 
-### 11.1. Before the call: is it a phone?
+### 11.1. Before the call
 
-Say asks the presence of every device in its contacts (`PING`, every 30 s,
-`saycore/core/app/presence.go`). A phone asleep does not answer; so Say
-also asks the relay `which` about each device once (again 15 s later if the
-relay did not answer). Those registered are shown green for good: a call
-wakes them first.
+Nothing is asked: neither the devices whether they are there, nor the
+relay which of them are phones. A call goes to every device of the person,
+and the relay is asked to wake each one that does not ring by itself.
 
 ### 11.2. The caller
 
@@ -320,14 +314,15 @@ wakes them first.
 
 | Step | What |
 | --- | --- |
-| 1 | The devices to wake (`ToWake`): the phones the relay named, seen online or not (iOS stops a phone's Say soon after it leaves the screen, and it is still seen a while). A device not asked yet: `which` now, up to 8 s; no answer, it is woken all the same (a phone not woken never answers; a computer is only dialled longer) |
-| 2 | A phone that answered `PING` lately is called first; woken only if its call does not ring within 2 s (its Say went to sleep since) |
-| 3 | `wake` to the relay, with the note (part 7). The relay not reached: again every 1 s, up to 25 s in all. Reached, it is asked once (the push may have gone, its answer lost) |
-| 4 | Meanwhile the call: `HELLO` to the phone again and again, 1 s, 2 s, then every 3 s apart, up to 45 s, until its Say answers `RING` |
+| 1 | All the person's devices are called at once |
+| 2 | One whose call does not ring within 2 s is to be woken: a phone asleep, or a device that is off |
+| 3 | `wake` to the relay, with the note (part 7). The relay not reached: again every 1 s, up to 25 s in all. Reached, it is asked once (the push may have gone, its answer lost). A computer, or a phone with no pushes, is called on all the same |
+| 4 | Meanwhile the call: `HELLO` to each device again and again, 1 s, 2 s, then every 3 s apart, up to 45 s, until its Say answers `RING`; not reached by then: no answer |
 | 5 | Then as any call: `RING`, `OK` or `DECLINED` (`sayproto/docs/protocol.md`) |
 
-A person's several devices are woken and called at once; the first to
-answer is the call, the others stop ringing (`DialAll`).
+The first to answer is the call, the others stop ringing (`DialAll`). One
+that declines, is busy or rings in vain ends the call for the devices not
+reached yet; those ringing ring on.
 
 ### 11.3. The phone
 
@@ -370,15 +365,13 @@ token, together with the relay (12.7, 12.8).
 | --- | --- | --- | --- |
 | a phone | at its start; back on the screen (iPhone: not twice in 10 s with one token); a new push token | `register` | 20 s a try; again 5 s later, until `ok` |
 | a phone | the user turns pushes off | `unregister` | 20 s |
-| any Say | the devices of its contacts not asked yet, alongside the round of who is online | `which` (them) | 20 s; again 15 s later |
-| any Say | Settings → Diagnostics: is the relay there | `which` (its own address) | again every 1 s, up to 25 s; repeated every 2 min while it answers, every 30 s while not |
-| any Say | a call to a device the relay wakes, not asked yet | `which` (that device) | 8 s |
-| any Say | a call to a phone | `wake` | again every 1 s while the relay is not reached, up to 25 s |
+| any Say | Settings → Diagnostics: is the relay there | `ping` | again every 1 s, up to 25 s; repeated every 2 min while it answers, every 30 s while not |
+| any Say | a call to a device that does not ring within 2 s | `wake` | again every 1 s while the relay is not reached, up to 25 s |
 | the admin | once, to give the relay its part | `put` | 2 min |
 
 A computer never registers: no push wakes it. A phone calling someone is
 a caller like any other. A phone woken asks the relay nothing for the call
-(12.9); once up, its Say asks `which` as any Say does.
+(12.9); once up, its Say asks `ping` as any Say does.
 
 Each request is a connection of its own: Say connects, sends one request,
 answers the relay's signing request if one comes, reads the answer and
@@ -413,22 +406,12 @@ later.
 3. **Relay** deletes the record of the stream's address.
 4. **Relay → Say:** `[0|0|…] {"op":"ok"}`.
 
-### 12.5. Say asks which devices are phones
+### 12.5. Say asks whether the relay is there
 
-1. **Say** finds work for `which` this minute: a nonce, from a random
-   number on, such that `sha256(own address "|which|" minute "|" nonce)`
-   begins with 20 zero bits (part 4). No key: hashes alone.
-2. **Say → relay:** `[0|0|…] {"op":"which","addrs":["200:…","201:…"],"minute":…,"nonce":…}`.
-3. **Relay** checks the work with the stream's address, takes it (a work
-   is taken once); one `which` of this address in 10 s; at most 256
-   addresses. Works out each record's name from its address and looks it
-   up.
-4. **Relay → Say:** `[0|0|…] {"op":"ok","addrs":["201:…"]}`: the ones
-   registered (none: no `addrs`).
-5. **Say** shows those as phones (green; a call wakes them).
+1. **Say → relay:** `[0|0|…] {"op":"ping"}`.
+2. **Relay → Say:** `[0|0|…] {"op":"ok"}`.
 
-Diagnostics asks the same with Say's own address. Any answer counts as
-the relay being there, a refusal too.
+Any answer counts as the relay being there, a refusal too.
 
 ### 12.6. Say wakes a phone (the push token fresh)
 
@@ -436,7 +419,9 @@ the relay being there, a refusal too.
    Yggdrasil key: the key taken as a Curve25519 one, nacl
    `box.SealAnonymous`, `"s1." + base64url`. The phone's key unknown: 8
    random bytes in hex instead.
-2. **Say** finds work for `wake` (as 12.5).
+2. **Say** finds work for `wake` this minute: a nonce, from a random
+   number on, such that `sha256(own address "|wake|" minute "|" nonce)`
+   begins with 20 zero bits (part 4). No key: hashes alone.
 3. **Say → relay:** `[0|0|…] {"op":"wake","to":"201:…","data":"s1.…","minute":…,"nonce":…}`.
 4. **Relay** checks the work and takes it; checks `to` and `data`; the
    limits (part 5); works out the phone's record from `to` and opens it
@@ -537,9 +522,9 @@ The relay's part ends at the push.
 | --- | --- |
 | work missing, wrong or taken | `{"op":"error","error":"no work"}` |
 | a limit | `{"op":"error","error":"too many wakes"}` / `"too many asks"` |
-| no record for `to` | `{"op":"error","error":"not registered"}` |
+| no record for `to` | `{"op":"ok"}`, nothing sent |
 | Say refuses to sign, a signature that does not check, 20 s passed | `{"op":"error","error":"push failed"}`; another wake makes the token |
-| Apple or Google: the push token dead | `{"op":"error","error":"not registered"}`; the record deleted |
+| Apple or Google: the push token dead | `{"op":"ok"}`; the record deleted |
 | Apple or Google: the provider token refused | `{"op":"error","error":"push failed"}`; the token dropped |
 | not reached | nothing; Say connects again 1 s later, up to 25 s |
 | reached, the answer lost | nothing; Say does not ask again (the push may have gone) |
@@ -576,7 +561,6 @@ mix: a `cosign` frame begins with the byte 0 or 1, `WHO` with `W`.
 | --- | --- |
 | 0 | `WHO` to the relay. `ready`: register. `off` or `down`: register all the same (the token is kept for when it is back), and Settings → Diagnostics says the relay does not wake now |
 | 1–5 | as part 10 |
-| 6 | `which` with the phone's own address: Settings → Diagnostics shows it registered |
 
 The registration carries nothing of the phone but its token: what the
 phone is, it says itself by `WHO` once woken.
@@ -586,11 +570,10 @@ phone is, it says itself by `WHO` once woken.
 | Step | Caller | Gets |
 | --- | --- | --- |
 | 1 | `WHO` to the phone | nothing: asleep |
-| 2 | `which` to the relay | registered: a phone it wakes. Not: nothing there, stop |
-| 3 | `wake` to the relay | the push sent; the iPhone rings at once (CallKit) |
-| 4 | `WHO` to the phone again and again: 1 s, 2 s, then every 3 s, up to 45 s | `IAM` as soon as its Say is up |
-| 5 | reads the `IAM`: versions, `api.voice`, `api.video`, `api.ghost` | the call it can have. Versions that do not fit: tell the user, give up (the phone shows a missed call) |
-| 6 | `HELLO`, as step 5 allows | `RING`, then `OK` or `DECLINED` |
+| 2 | `wake` to the relay | the push sent; the iPhone rings at once (CallKit) |
+| 3 | `WHO` to the phone again and again: 1 s, 2 s, then every 3 s, up to 45 s | `IAM` as soon as its Say is up |
+| 4 | reads the `IAM`: versions, `api.voice`, `api.video`, `api.ghost` | the call it can have. Versions that do not fit: tell the user, give up (the phone shows a missed call) |
+| 5 | `HELLO`, as step 4 allows | `RING`, then `OK` or `DECLINED` |
 
 A knock is `WHO`, not `HELLO`: it rings nothing and does not take the line.
 The call goes once, to a Say known to be up, of a version that fits.

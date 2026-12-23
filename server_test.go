@@ -183,7 +183,7 @@ func dial(t *testing.T, addr string, say *keyvault.Party) *client {
 
 func (c *client) ask(m message) message {
 	c.t.Helper()
-	if (m.Op == "which" || m.Op == "wake") && m.Nonce == 0 && m.Minute == 0 {
+	if m.Op == "wake" && m.Nonce == 0 && m.Minute == 0 {
 		m.Minute, m.Nonce = work.Find("127.0.0.1", m.Op, timeNow(), work.Bits)
 	}
 	b, _ := json.Marshal(m)
@@ -241,11 +241,18 @@ func TestWake(t *testing.T) {
 	s.limit = newLimiter()
 	c.ask(message{Op: "register", Platform: "apns", Token: "dead"})
 	f.apnsCode = 410
-	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "x"}); r.Op != "error" {
-		t.Fatal("a dead token woke")
+	// Dead, then not registered at all: answered as one woken, so no one
+	// learns which addresses are phones.
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "x"}); r.Op != "ok" {
+		t.Fatal("a dead token told of:", r.Error)
 	}
 	if _, ok := s.store.Get("127.0.0.1"); ok {
 		t.Fatal("a dead token kept")
+	}
+	s.limit = newLimiter()
+	pushed := len(f.apns) + len(f.fcm)
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "x"}); r.Op != "ok" || len(f.apns)+len(f.fcm) != pushed {
+		t.Fatalf("one not registered: %+v, %d pushes", r, len(f.apns)+len(f.fcm)-pushed)
 	}
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: strings.Repeat("x", maxData+1)}); r.Op != "error" {
 		t.Fatal("a note too large let through")
@@ -312,37 +319,33 @@ func TestSeed(t *testing.T) {
 	}
 }
 
-// which tells the registered addresses among those asked, once in whichGap.
-func TestWhich(t *testing.T) {
-	addr, say, _, s := rig(t)
+// The relay says it is there; which addresses are phones it tells no one
+// (Say before protocol 25 asked by "which").
+func TestPing(t *testing.T) {
+	addr, say, _, _ := rig(t)
 	c := dial(t, addr, say)
+	if r := c.ask(message{Op: "ping"}); r.Op != "ok" {
+		t.Fatalf("ping: %+v", r)
+	}
 	c.ask(message{Op: "register", Platform: "apns", Token: "abcd"})
-	r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1", "200:1::1", "nonsense"}})
-	if r.Op != "ok" || len(r.Addrs) != 1 || r.Addrs[0] != "127.0.0.1" {
+	if r := c.ask(message{Op: "which"}); r.Error != "unknown op" {
 		t.Fatalf("which: %+v", r)
-	}
-	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}}); r.Op != "error" {
-		t.Fatal("a second which at once let through")
-	}
-	s.limit = newLimiter()
-	if r := c.ask(message{Op: "which", Addrs: make([]string, maxWhich+1)}); r.Op != "error" {
-		t.Fatal("too many addresses let through")
 	}
 }
 
-// which and wake without work, or with another's, are refused.
+// wake without work, or with another's, is refused.
 func TestWork(t *testing.T) {
 	addr, say, _, _ := rig(t)
 	c := dial(t, addr, say)
-	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: 1, Nonce: 1}); r.Error != "no work" {
-		t.Fatal("which without work:", r)
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Minute: 1, Nonce: 1}); r.Error != "no work" {
+		t.Fatal("wake without work:", r)
 	}
-	m, n := work.Find("127.0.0.2", "which", timeNow(), work.Bits)
-	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: m, Nonce: n}); r.Error != "no work" {
+	m, n := work.Find("127.0.0.2", "wake", timeNow(), work.Bits)
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Minute: m, Nonce: n}); r.Error != "no work" {
 		t.Fatal("another's work taken:", r)
 	}
-	m, n = work.Find("127.0.0.1", "wake", timeNow(), work.Bits)
-	if r := c.ask(message{Op: "which", Addrs: []string{"127.0.0.1"}, Minute: m, Nonce: n}); r.Error != "no work" {
-		t.Fatal("a wake's work taken for which:", r)
+	m, n = work.Find("127.0.0.1", "other", timeNow(), work.Bits)
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Minute: m, Nonce: n}); r.Error != "no work" {
+		t.Fatal("another op's work taken for wake:", r)
 	}
 }

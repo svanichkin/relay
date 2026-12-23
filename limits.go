@@ -13,7 +13,6 @@ const sweepGap = time.Minute
 // limiter keeps callers from asking too often, and a phone from being
 // woken too often by all of them together:
 //
-//   - which: a caller once in whichGap;
 //   - wake: a phone by one caller once in pairGap; callerHour wakes a
 //     caller in an hour; phoneMinute wakes of one phone in a minute and
 //     phoneHour in an hour, whoever asks (an address costs nothing: with
@@ -29,14 +28,12 @@ type limiter struct {
 	pairs   map[[2]string]time.Time
 	callers map[string][]time.Time // the wakes each caller asked, the last hour's
 	phones  map[string][]time.Time // the wakes of each phone, the last hour's
-	whiches map[string]time.Time
-	spent   work.Spent // the work taken, each once
+	spent   work.Spent             // the work taken, each once
 	swept   time.Time
 }
 
 func newLimiter() *limiter {
-	return &limiter{pairs: map[[2]string]time.Time{}, callers: map[string][]time.Time{}, phones: map[string][]time.Time{},
-		whiches: map[string]time.Time{}}
+	return &limiter{pairs: map[[2]string]time.Time{}, callers: map[string][]time.Time{}, phones: map[string][]time.Time{}}
 }
 
 // spend takes a caller's work for op (sayproto's work, of work.Bits): right,
@@ -47,18 +44,6 @@ func (l *limiter) spend(caller, op string, minute int64, nonce uint64, now time.
 	l.sweep(now)
 	l.mu.Unlock()
 	return l.spent.Take(caller, op, minute, nonce, now, work.Bits)
-}
-
-// allowWhich lets a caller ask which once in whichGap.
-func (l *limiter) allowWhich(caller string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.sweep(now)
-	if t, ok := l.whiches[caller]; ok && now.Sub(t) < whichGap {
-		return false
-	}
-	l.whiches[caller] = now
-	return true
 }
 
 // allow lets caller wake to now, and counts it.
@@ -116,11 +101,6 @@ func (l *limiter) sweep(now time.Time) {
 			} else {
 				m[k] = keep
 			}
-		}
-	}
-	for c, t := range l.whiches {
-		if now.Sub(t) >= whichGap {
-			delete(l.whiches, c)
 		}
 	}
 }

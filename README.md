@@ -15,20 +15,20 @@ the stream's address):
     → {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
     → {"op":"unregister"}
     → {"op":"wake","to":"200:…","data":"…"}
-    → {"op":"which","addrs":["200:…",…]}                 ← {"op":"ok","addrs":[the registered ones]}
+    → {"op":"ping"}                                      is the relay there
     → {"op":"put","name":"relay.kv","data":"<base64>"}   only from RELAY_ADMIN's addresses
     ← {"op":"ok"} | {"op":"error","error":"…"}
 
-`which` and `wake` carry work, as Reticulum's stamps do (`github.com/svanichkin/sayproto/work`):
+`wake` carries work, as Reticulum's stamps do (`github.com/svanichkin/sayproto/work`):
 `"minute"` (unix time / 60) and `"nonce"`, such that
 sha256(caller "|" op "|" minute "|" nonce as 8 bytes big-endian) begins with
 20 zero bits: some million hashes for the caller, one for the relay. A new
 Yggdrasil address costs nothing; an ask, then, does. Each work is taken
-once (Say starts its search at a random number). `which` (at most 256
-addresses, once in 10 s an address) tells which are phones it wakes: Say
-shows them as there.
+once (Say starts its search at a random number). Which addresses are phones
+the relay tells no one: Say wakes every device it calls, and the answer for
+one not registered is that for one woken.
 
-while a wake is answered the relay may send a `cosign` request: the caller
+While a wake is answered the relay may send a `cosign` request: the caller
 answers it (`cosign.SayServe`) before the wake's answer comes. Limits
 (`limits.go`): one wake of a device by a caller in 3 s, 60 wakes a caller in
 an hour; 6 wakes of one phone in a minute and 30 in an hour, all callers
@@ -43,7 +43,7 @@ already known. An old file with open addresses is sealed on the start.
 
 One device, one record: a phone whose address changed (its keys made anew)
 registers its token from the new address, and the old address's record
-goes, so no one is told the old address is a phone the relay wakes.
+goes, so no push is sent for the old address.
 `/data/tokens.json` files each token under sha256("tok|" platform "|"
 token): the name of the record holding it and when it was registered, no
 address and no token. A record from before it is filed when its address

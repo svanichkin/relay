@@ -23,10 +23,10 @@ import (
 //	→ {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
 //	→ {"op":"unregister"}
 //	→ {"op":"wake","to":"200:…","data":"…"}  data: opaque, ≤ maxData
-//	→ {"op":"which","addrs":["200:…",…]}  ≤ maxWhich; ← {"op":"ok","addrs":[the registered ones]}
+//	→ {"op":"ping"}  is the relay there
 //
-// which and wake carry work (sayproto's work: "minute", "nonce"), each work taken
-// once (limits.go).
+// wake carries work (sayproto's work: "minute", "nonce"), each work taken
+// once (limits.go). Which addresses are phones is told to no one.
 //
 //	→ {"op":"put","name":"relay.kv","data":"<base64>"}  admins only (RELAY_ADMIN)
 //	← {"op":"ok"} | {"op":"error","error":"…"}
@@ -35,17 +35,16 @@ import (
 // token with it (cosign's "cosign" message); the caller answers those
 // before the wake's answer comes.
 type message struct {
-	Op       string   `json:"op"`
-	Platform string   `json:"platform,omitempty"`
-	Token    string   `json:"token,omitempty"`
-	Sandbox  bool     `json:"sandbox,omitempty"`
-	To       string   `json:"to,omitempty"`
-	Name     string   `json:"name,omitempty"`
-	Addrs    []string `json:"addrs,omitempty"`
-	Minute   int64    `json:"minute,omitempty"` // which, wake: the work's (sayproto's work)
-	Nonce    uint64   `json:"nonce,omitempty"`
-	Data     string   `json:"data,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Op       string `json:"op"`
+	Platform string `json:"platform,omitempty"`
+	Token    string `json:"token,omitempty"`
+	Sandbox  bool   `json:"sandbox,omitempty"`
+	To       string `json:"to,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Minute   int64  `json:"minute,omitempty"` // wake: the work's (sayproto's work)
+	Nonce    uint64 `json:"nonce,omitempty"`
+	Data     string `json:"data,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 const (
@@ -57,8 +56,6 @@ const (
 	phoneHour   = 30               // and in an hour
 	pushTimeout = 20 * time.Second // a wake, its token's making included
 	maxPut      = 64 << 10         // relay.kv is some 7 KB
-	maxWhich    = 256              // addresses in one which
-	whichGap    = 10 * time.Second // one which a caller this often
 	partName    = "relay.kv"
 )
 
@@ -156,14 +153,8 @@ func (s *Server) handle(c net.Conn) {
 			return
 		}
 		reply := message{Op: "ok"}
-		if (m.Op == "which" || m.Op == "wake") && !s.limit.spend(caller, m.Op, m.Minute, m.Nonce, timeNow()) {
+		if m.Op == "wake" && !s.limit.spend(caller, m.Op, m.Minute, m.Nonce, timeNow()) {
 			reply = message{Op: "error", Error: "no work"}
-		} else if m.Op == "which" {
-			addrs, err := s.which(caller, m.Addrs)
-			reply.Addrs = addrs
-			if err != nil {
-				reply = message{Op: "error", Error: err.Error()}
-			}
 		} else if err := s.do(x, caller, m); err != nil {
 			reply = message{Op: "error", Error: err.Error()}
 		}
@@ -176,6 +167,8 @@ func (s *Server) handle(c net.Conn) {
 
 func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 	switch m.Op {
+	case "ping":
+		return nil
 	case "register":
 		if (m.Platform != "apns" && m.Platform != "fcm") || m.Token == "" || len(m.Token) > 512 {
 			return errors.New("bad registration")
@@ -194,8 +187,8 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 			return errors.New("too many wakes")
 		}
 		rec, ok := s.store.Get(to)
-		if !ok {
-			return errors.New("not registered")
+		if !ok { // a computer, or a phone with no pushes: as one woken, so no one learns which are phones
+			return nil
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
 		defer cancel()
@@ -203,7 +196,7 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 		switch {
 		case errors.Is(err, errGone):
 			_ = s.store.Delete(to)
-			return errors.New("not registered")
+			return nil // as one not registered
 		case errors.Is(err, errAuth): // a push made with keys: they are there
 			s.keys.Load().tokens.Drop(rec.Platform)
 		}
@@ -214,29 +207,6 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 		return nil
 	}
 	return errors.New("unknown op")
-}
-
-// which is those of addrs registered here: the devices a push wakes
-// (phones), which Say shows as there. Anyone may ask (no more than whichGap
-// apart): an address being a phone is all it tells.
-func (s *Server) which(caller string, addrs []string) ([]string, error) {
-	if len(addrs) > maxWhich {
-		return nil, errors.New("too many addresses")
-	}
-	if !s.limit.allowWhich(caller, timeNow()) {
-		return nil, errors.New("too many asks")
-	}
-	var out []string
-	for _, a := range addrs {
-		ip := net.ParseIP(a)
-		if ip == nil {
-			continue
-		}
-		if _, ok := s.store.Get(ip.String()); ok {
-			out = append(out, a)
-		}
-	}
-	return out, nil
 }
 
 func (s *Server) push(ctx context.Context, x *cosign.Conn, rec Record, data string) error {

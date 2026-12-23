@@ -29,7 +29,7 @@ type Record struct {
 // Flux keeps in step on the standby copies). No address is kept, in the
 // file or in memory: a record's name is sha256("id|" address), its content
 // sealed (AES-GCM) with sha256("key|" address). The relay learns an address
-// from an ask (register, which, wake) and finds its record then; the file
+// from an ask (register, wake) and finds its record then; the file
 // alone, or the folder with the seed and relay.kv, tells nothing of who is
 // registered or of their tokens, and an address known is needed to read
 // its one record.
