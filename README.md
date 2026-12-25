@@ -9,8 +9,8 @@ an APNs token once in 40 minutes, a Google one once in its hour. An APNs
 signing Say ends and the relay checks: the party that ends a Lindell17
 signing must not be one anyone can play (the abort attack; `docs/protocol.md`).
 
-Protocol (JSON over a TCP stream on Yggdrasil, `cosign` frames; the caller is
-the stream's address):
+Protocol (JSON over a TCP stream on Yggdrasil, port 7777, `cosign` frames; the
+caller is the stream's address):
 
     → {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
     → {"op":"unregister"}
@@ -92,3 +92,16 @@ Not done yet: who may wake whom (now any caller may wake any registered
 address, within the limits). The whole protocol, the registration and the
 wake step by step, and what the relay does and does not protect against:
 [docs/protocol.md](docs/protocol.md).
+
+## License
+
+Copyright (c) 2026 s.vanichkin
+
+The relay is dual-licensed, as [Say](https://github.com/svanichkin/say) is:
+
+- **AGPL-3.0-only** ([LICENSE](LICENSE)): free to use, change and distribute.
+  If you distribute a program with the relay in it, or let people use a changed
+  relay over a network, you must offer them the source of the whole program
+  under the AGPL.
+- **Commercial licence** ([COMMERCIAL.md](COMMERCIAL.md)) for closed-source
+  products: s.vanichkin@me.com.
