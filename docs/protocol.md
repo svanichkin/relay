@@ -32,7 +32,7 @@ caller's Say, over the caller's connection (part 6).
 | | |
 | --- | --- |
 | Network | Yggdrasil. The relay has one Yggdrasil address (its seed in `/data/seed`); Say's builds know it (`saycore/network/relay`, `SAY_RELAY` overrides it) |
-| Port | TCP 7700 (`RELAY_PORT`) |
+| Port | TCP 7777 (`RELAY_PORT`), as every Say node's (`sayproto/docs/protocol.md`, «The port») |
 | Identity | the stream's address is the asker's: Yggdrasil derives it from the asker's key and encrypts the stream end to end. No passwords or tokens |
 | Connection | one or more requests, each answered in turn; closed after 2 minutes quiet |
 
@@ -381,7 +381,7 @@ closes.
 
 1. **Apple** (PushKit) or **Google** (FCM) gives **Say on the phone** its
    push token.
-2. **Say** opens a stream to the relay's address, port 7700. Yggdrasil
+2. **Say** opens a stream to the relay's address, port 7777. Yggdrasil
    encrypts it and proves it with Say's Yggdrasil key and the relay's.
 3. **Say → relay:** `[0|0|…] {"op":"register","platform":"apns","token":"<push token>","sandbox":false}`.
 4. **Relay** takes Say's address from the stream: the record is that

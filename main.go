@@ -21,7 +21,7 @@
 //	APNS_TOPIC   the iOS app's bundle id
 //	RELAY_ADMIN  the Yggdrasil addresses that may put relay.kv (comma-separated)
 //	RELAY_DATA   the data folder (/data)
-//	RELAY_PORT   the TCP port on Yggdrasil (7700)
+//	RELAY_PORT   the TCP port on Yggdrasil (7777, every Say node's)
 //	RELAY_HTTP   the address of its status page (:8080; "" none): GET /status
 //
 // The admin's side, on the admin's machine:
@@ -58,6 +58,10 @@ import (
 	"github.com/svanichkin/keyvault/cosign"
 )
 
+// sayPort is every Say node's port on Yggdrasil (sayproto's
+// docs/protocol.md, «The port»).
+const sayPort = 7777
+
 func main() {
 	if err := cli(context.Background(), os.Args[1:]); err != nil {
 		fatal("[relay] ", err)
@@ -74,7 +78,7 @@ func cli(ctx context.Context, args []string) error {
 	put := fs.String("put", "", "send this relay.kv to the relay (with -to and -key)")
 	to := fs.String("to", "", "the relay's Yggdrasil address (with -put)")
 	key := fs.String("key", "", "the admin's seed file, from -genkey (with -put)")
-	port := fs.Int("port", 7700, "the relay's port (with -put)")
+	port := fs.Int("port", sayPort, "the relay's port (with -put)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil // -h: the flags told
@@ -128,7 +132,7 @@ var newNode = ygg.New
 // run is the relay, until ctx ends; st is its status page's.
 func run(ctx context.Context, st *status) error {
 	dir := envOr("RELAY_DATA", "/data")
-	port, err := strconv.Atoi(envOr("RELAY_PORT", "7700"))
+	port, err := strconv.Atoi(envOr("RELAY_PORT", strconv.Itoa(sayPort)))
 	if err != nil {
 		return fmt.Errorf("RELAY_PORT: %w", err)
 	}

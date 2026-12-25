@@ -106,7 +106,7 @@ func nodes(t *testing.T, ns ...*ygg.Node) {
 // relayEnv sets the relay's environment: its data in dir, no status page.
 func relayEnv(t *testing.T, dir, admins string) {
 	t.Setenv("RELAY_DATA", dir)
-	t.Setenv("RELAY_PORT", "7700")
+	t.Setenv("RELAY_PORT", "")
 	t.Setenv("RELAY_HTTP", "")
 	t.Setenv("APNS_TOPIC", "app.say")
 	t.Setenv("RELAY_ADMIN", admins)
@@ -152,11 +152,11 @@ func TestRunAndPut(t *testing.T) {
 	seedFile := filepath.Join(t.TempDir(), "admin-seed")
 	os.WriteFile(seedFile, []byte(newSeed()), 0o600)
 	to := relayNode.Core.Address().String()
-	if err := putPart(kv, to, seedFile, 7700); err != nil {
+	if err := putPart(kv, to, seedFile, sayPort); err != nil {
 		t.Fatal("put:", err)
 	}
 	// one not an admin: refused
-	if err := putPart(kv, to, seedFile, 7700); err == nil || !strings.Contains(err.Error(), "refused") {
+	if err := putPart(kv, to, seedFile, sayPort); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatal("put by a stranger:", err)
 	}
 
@@ -237,7 +237,7 @@ func TestPutArgs(t *testing.T) {
 		{kv, "200::1", junk},
 		{kv, "200::1", seedFile}, // no node
 	} {
-		if err := putPart(c.file, c.to, c.key, 7700); err == nil {
+		if err := putPart(c.file, c.to, c.key, sayPort); err == nil {
 			t.Fatalf("put %+v", c)
 		}
 	}
