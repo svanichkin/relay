@@ -143,6 +143,10 @@ func (s *Server) handle(c net.Conn) {
 	if caller == "" {
 		return
 	}
+	c = s.route(c)
+	if c == nil {
+		return
+	}
 	x := cosign.NewConn(c)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), idle)

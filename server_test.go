@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/svanichkin/keyvault"
 	"github.com/svanichkin/keyvault/cosign"
@@ -211,6 +212,12 @@ func (c *client) ask(m message) message {
 // Google) with the provider token the relay and Say signed together, and
 // the caller's sealed note. A dead token forgets the device.
 func TestWake(t *testing.T) {
+	// Generating independent work can take longer than pairGap under -race.
+	// Both requests represent the same instant on the relay clock.
+	clock := timeNow
+	now := clock()
+	timeNow = func() time.Time { return now }
+	t.Cleanup(func() { timeNow = clock })
 	addr, say, f, s := rig(t)
 	c := dial(t, addr, say)
 	if r := c.ask(message{Op: "register", Platform: "apns", Token: "abcd"}); r.Op != "ok" {
@@ -220,8 +227,8 @@ func TestWake(t *testing.T) {
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "sealed-1"}); r.Op != "ok" {
 		t.Fatal("wake:", r.Error)
 	}
-	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "sealed-2"}); r.Op != "error" {
-		t.Fatal("a second wake at once was let through")
+	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "sealed-2"}); r.Op != "error" || r.Error != "too many wakes" {
+		t.Fatalf("expected the pair rate limit, got %+v", r)
 	}
 	if len(f.apns) != 1 || f.apns[0] != "sealed-1" {
 		t.Fatalf("Apple got %v", f.apns)

@@ -5,3 +5,6 @@ service-account*.json
 data/
 /relay
 /seed
+
+/go.work
+/go.work.sum
