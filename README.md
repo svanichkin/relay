@@ -9,6 +9,10 @@ an APNs token once in 40 minutes, a Google one once in its hour. An APNs
 signing Say ends and the relay checks: the party that ends a Lindell17
 signing must not be one anyone can play (the abort attack; `docs/protocol.md`).
 
+Phones may register a [wake policy](docs/protocol.md#34-wake). The relay
+checks it before contacting the push provider. Registrations without a
+policy keep the original behaviour.
+
 Protocol (JSON over a TCP stream on Yggdrasil, port 7777, `cosign` frames; the
 caller is the stream's address):
 
@@ -88,10 +92,8 @@ with `-put` from the admin's machine, and `/status` says "keys loaded". The
 standby copy gets `seed` and `relay.kv` with the rest of `/data`. Say's part
 goes into Say's build, never here: neither part signs anything alone.
 
-Not done yet: who may wake whom (now any caller may wake any registered
-address, within the limits). The whole protocol, the registration and the
-wake step by step, and what the relay does and does not protect against:
-[docs/protocol.md](docs/protocol.md).
+See [the protocol](docs/protocol.md) for registration, wake checks and
+the limits of the last registered policy.
 
 ## License
 

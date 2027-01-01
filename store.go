@@ -19,10 +19,11 @@ import (
 // Record is where a device's pushes go: its platform and push token, kept
 // under its Yggdrasil address (the address the registration came from).
 type Record struct {
-	Platform string    `json:"platform"` // "apns" or "fcm"
-	Token    string    `json:"token"`
-	Sandbox  bool      `json:"sandbox,omitempty"` // APNs' development server
-	Updated  time.Time `json:"updated"`
+	Policy   *wakePolicy `json:"policy,omitempty"`
+	Platform string      `json:"platform"` // "apns" or "fcm"
+	Token    string      `json:"token"`
+	Sandbox  bool        `json:"sandbox,omitempty"` // APNs' development server
+	Updated  time.Time   `json:"updated"`
 }
 
 // Store is the registrations, kept in a file of the data folder (the one

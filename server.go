@@ -35,16 +35,19 @@ import (
 // token with it (cosign's "cosign" message); the caller answers those
 // before the wake's answer comes.
 type message struct {
-	Op       string `json:"op"`
-	Platform string `json:"platform,omitempty"`
-	Token    string `json:"token,omitempty"`
-	Sandbox  bool   `json:"sandbox,omitempty"`
-	To       string `json:"to,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Minute   int64  `json:"minute,omitempty"` // wake: the work's (sayproto's work)
-	Nonce    uint64 `json:"nonce,omitempty"`
-	Data     string `json:"data,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Policy    *wakePolicy `json:"policy,omitempty"`
+	WakeKey   string      `json:"wakeKey,omitempty"`
+	Signature string      `json:"signature,omitempty"`
+	Op        string      `json:"op"`
+	Platform  string      `json:"platform,omitempty"`
+	Token     string      `json:"token,omitempty"`
+	Sandbox   bool        `json:"sandbox,omitempty"`
+	To        string      `json:"to,omitempty"`
+	Name      string      `json:"name,omitempty"`
+	Minute    int64       `json:"minute,omitempty"` // wake: the work's (sayproto's work)
+	Nonce     uint64      `json:"nonce,omitempty"`
+	Data      string      `json:"data,omitempty"`
+	Error     string      `json:"error,omitempty"`
 }
 
 const (
@@ -173,7 +176,7 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 		if (m.Platform != "apns" && m.Platform != "fcm") || m.Token == "" || len(m.Token) > 512 {
 			return errors.New("bad registration")
 		}
-		return s.store.Put(caller, Record{Platform: m.Platform, Token: m.Token, Sandbox: m.Sandbox, Updated: time.Now().UTC()})
+		return s.store.Put(caller, Record{Policy: m.Policy, Platform: m.Platform, Token: m.Token, Sandbox: m.Sandbox, Updated: time.Now().UTC()})
 	case "put":
 		return s.put(caller, m)
 	case "unregister":
@@ -187,7 +190,7 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 			return errors.New("too many wakes")
 		}
 		rec, ok := s.store.Get(to)
-		if !ok { // a computer, or a phone with no pushes: as one woken, so no one learns which are phones
+		if !ok || !rec.Policy.allows(caller, to, m, timeNow()) { // a computer, or a phone with no pushes: as one woken, so no one learns which are phones
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)

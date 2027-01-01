@@ -76,7 +76,12 @@ connection, unanswered.
   itself, and a new registration replaces its old one.
 - Checked: `platform` is `apns` or `fcm`, `token` not empty and at most
   512 bytes.
-- Kept: the platform, the token, `sandbox`, the time.
+- The relay keeps the platform, token, sandbox flag, time and optional
+  `policy`. Its fields are `Public` (boolean), `Allow` and `Deny`
+  (address tags mapped to true), and `Keys` (Ed25519 public keys mapped
+  to Unix expiry seconds, zero for permanent). A tag is the first 16 bytes
+  of SHA-256 over `say wake host 1\n<to>\n<caller>`. Binary fields use
+  unpadded base64url.
 
 ### 3.2. `unregister`
 
@@ -96,6 +101,14 @@ the `which` that Say before protocol 25 asked by is gone (`unknown op`).
    30 per hour, all callers together.
 3. Finds `to`'s record: none, `ok`, as if woken: the answer does not tell a
    phone from a computer (how long it took still may).
+   With a policy, Deny wins. Allow and unsigned legacy requests to a
+   Public receiver pass directly. Otherwise `wakeKey` must be registered
+   and unexpired. Verify `signature` with that key over the UTF-8 bytes
+   of `say wake request 1\n<caller>\n<to>\n<minute>\n<nonce>\n<data>`
+   using decimal numbers and the sealed data string. The caller derives
+   the Ed25519 seed as SHA-256 of `say wake 1\n<to>\n` followed by the
+   raw pass. A failed check returns `ok` without a push. The phone still
+   applies current call rules after wake.
 4. Makes a provider token if the one it has is old, signing it with the
    caller (part 6); while another wake is making one, uses the old one.
 5. Sends the push (part 8), waiting up to 20 s in all.
@@ -603,9 +616,6 @@ What it does not stop:
   second. The limits per phone are what bound the rings.
 - **The phone's limit is shared.** Someone using it up keeps others from
   waking that phone for up to a minute (or the hour's rest).
-- **Who may wake whom** is not done: any caller may wake any registered
-  address, within the work and the limits.
-
-## 15. Not done
-
-- Who may wake whom (part 14).
+- **Wake permissions** reflect the last registered policy (part 3.4).
+  Changes take effect when the phone refreshes its registration.
+  Legacy registrations allow any caller within the work and rate limits.
