@@ -220,7 +220,7 @@ func TestWake(t *testing.T) {
 	t.Cleanup(func() { timeNow = clock })
 	addr, say, f, s := rig(t)
 	c := dial(t, addr, say)
-	if r := c.ask(message{Op: "register", Platform: "apns", Token: "abcd"}); r.Op != "ok" {
+	if r := c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "apns", Token: "abcd"}); r.Op != "ok" {
 		t.Fatal("register:", r.Error)
 	}
 	// Over the loopback the device and the caller are one address.
@@ -235,7 +235,7 @@ func TestWake(t *testing.T) {
 	}
 
 	s.limit = newLimiter()
-	if r := c.ask(message{Op: "register", Platform: "fcm", Token: "fcm-token"}); r.Op != "ok" {
+	if r := c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "fcm", Token: "fcm-token"}); r.Op != "ok" {
 		t.Fatal("register fcm:", r.Error)
 	}
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "sealed-3"}); r.Op != "ok" {
@@ -246,7 +246,7 @@ func TestWake(t *testing.T) {
 	}
 
 	s.limit = newLimiter()
-	c.ask(message{Op: "register", Platform: "apns", Token: "dead"})
+	c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "apns", Token: "dead"})
 	f.apnsCode = 410
 	// Dead, then not registered at all: answered as one woken, so no one
 	// learns which addresses are phones.
@@ -271,7 +271,7 @@ func TestWake(t *testing.T) {
 func TestPut(t *testing.T) {
 	addr, relay, say, f, s := bare(t)
 	c := dial(t, addr, say)
-	if r := c.ask(message{Op: "register", Platform: "apns", Token: "abcd"}); r.Op != "ok" {
+	if r := c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "apns", Token: "abcd"}); r.Op != "ok" {
 		t.Fatal("register:", r.Error)
 	}
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "early"}); r.Op != "error" {
@@ -334,7 +334,7 @@ func TestPing(t *testing.T) {
 	if r := c.ask(message{Op: "ping"}); r.Op != "ok" {
 		t.Fatalf("ping: %+v", r)
 	}
-	c.ask(message{Op: "register", Platform: "apns", Token: "abcd"})
+	c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "apns", Token: "abcd"})
 	if r := c.ask(message{Op: "which"}); r.Error != "unknown op" {
 		t.Fatalf("which: %+v", r)
 	}

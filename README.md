@@ -9,14 +9,14 @@ an APNs token once in 40 minutes, a Google one once in its hour. An APNs
 signing Say ends and the relay checks: the party that ends a Lindell17
 signing must not be one anyone can play (the abort attack; `docs/protocol.md`).
 
-Phones may register a [wake policy](docs/protocol.md#34-wake). The relay
+Phones must register a [wake policy](docs/protocol.md#34-wake). The relay
 checks it before contacting the push provider. Registrations without a
-policy keep the original behaviour.
+policy cannot trigger a push. Linked devices may add vetoes for a sleeping phone.
 
 Protocol (JSON over a TCP stream on Yggdrasil, port 7777, `cosign` frames; the
 caller is the stream's address):
 
-    → {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false}
+    → {"op":"register","platform":"apns"|"fcm","token":"…","sandbox":false,"policy":{"Public":false}}
     → {"op":"unregister"}
     → {"op":"wake","to":"200:…","data":"…"}
     → {"op":"ping"}                                      is the relay there

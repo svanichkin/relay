@@ -35,3 +35,72 @@ func TestBlockedWakeNeverReachesProvider(t *testing.T) {
 		t.Fatal("a blocked wake reached the provider or revealed the phone")
 	}
 }
+
+func TestDelegatedRestrictions(t *testing.T) {
+	const phone, mac, pc, caller = "201::1", "201::2", "201::3", "201::4"
+	dir := t.TempDir()
+	store, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: store}
+	if s.do(nil, phone, message{Op: "register", Platform: "apns", Token: "tok"}) == nil || (Record{}).allows(caller, phone, message{}, time.Now()) {
+		t.Fatal("missing policy")
+	}
+	p := &wakePolicy{Public: true, Delegates: map[string]bool{addressTag(phone, mac): true, addressTag(phone, pc): true}, Owners: map[string]string{"key": addressTag(phone, caller)}, Allow: map[string]bool{addressTag(phone, pc): true}}
+	reg := message{Op: "register", Platform: "apns", Token: "tok", Sandbox: true, Policy: p}
+	register := func() {
+		t.Helper()
+		if err := s.do(nil, phone, reg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restrict := func(from string, rev int64, deny bool) {
+		t.Helper()
+		v := &Restriction{Revision: rev, Deny: map[string]bool{}}
+		if deny {
+			v.Deny[addressTag(phone, caller)] = true
+		}
+		if err := s.do(nil, from, message{Op: "restrict", To: phone, Restriction: v, Token: "evil", Policy: &wakePolicy{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		r, ok := s.store.Get(phone)
+		if !ok || r.Token != "tok" || !r.Sandbox || r.Platform != "apns" || r.allows(caller, phone, message{}, time.Now()) != want || r.allows(pc, phone, message{WakeKey: "key"}, time.Now()) != want {
+			t.Fatalf("expected access %v, got %+v", want, r)
+		}
+	}
+	register()
+	restrict(caller, 1, true)
+	check(true)
+	restrict(mac, 2, true)
+	check(false)
+	restrict(mac, 1, false)
+	check(false)
+	register()
+	s.store, err = OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	restrict(pc, 1, true)
+	restrict(mac, 3, false)
+	check(false)
+	restrict(pc, 2, false)
+	restrict(mac, 2, true)
+	check(true)
+	restrict(mac, 4, true)
+	delete(p.Delegates, addressTag(phone, mac))
+	register()
+	restrict(mac, 5, true)
+	check(true)
+	p.Public = false
+	register()
+	restrict(pc, 3, false)
+	r, _ := s.store.Get(phone)
+	if r.allows(caller, phone, message{}, time.Now()) {
+		t.Fatal("delegate widened policy")
+	}
+}

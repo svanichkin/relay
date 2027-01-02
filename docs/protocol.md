@@ -65,6 +65,7 @@ connection, unanswered.
 | `op` | Who | Request | Answer |
 | --- | --- | --- | --- |
 | `register` | a phone | `platform`: `apns` or `fcm`; `token`: the push token (≤ 512 bytes); `sandbox`: APNs' development server | `ok`; `error: bad registration` |
+| `restrict` | a linked device | `to`, `restriction` | `ok` even for an unknown target or unauthorized sender |
 | `unregister` | a phone | — | `ok` |
 | `ping` | anyone | — | `ok`: the relay is there |
 | `wake` | anyone | `to`: the phone's address; `data`: a note for the phone, ≤ 2 KiB (part 7); `minute`, `nonce`: work (part 4) | `ok` once the push is accepted by Apple or Google; `ok` too where nothing is registered |
@@ -76,12 +77,24 @@ connection, unanswered.
   itself, and a new registration replaces its old one.
 - Checked: `platform` is `apns` or `fcm`, `token` not empty and at most
   512 bytes.
-- The relay keeps the platform, token, sandbox flag, time and optional
+- The relay keeps the platform, token, sandbox flag, time and required
   `policy`. Its fields are `Public` (boolean), `Allow` and `Deny`
   (address tags mapped to true), and `Keys` (Ed25519 public keys mapped
   to Unix expiry seconds, zero for permanent). A tag is the first 16 bytes
   of SHA-256 over `say wake host 1\n<to>\n<caller>`. Binary fields use
   unpadded base64url.
+
+The phone may include `delegates` (up to 64 linked device tags mapped
+to true) and `owners` (personal verification key to holder address tag).
+A delegate sends `{"op":"restrict","to":"…","restriction":{"revision":123,"deny":{}}}`.
+The revision is Unix nanoseconds, positive and at most five minutes ahead.
+Only a higher revision replaces the authenticated stream sender's previous
+set of up to 4096 denied tags, including when clearing it. A denial matches
+the caller address or personal grant holder. The phone's allow policy still
+applies independently. These snapshots survive token refresh for the same
+address while delegated. Unregistering or removing the delegate drops them.
+A linked computer can veto a wake once the phone has registered its trust
+and the update has reached the relay. It cannot change a token or grant access.
 
 ### 3.2. `unregister`
 
@@ -101,7 +114,7 @@ the `which` that Say before protocol 25 asked by is gone (`unknown op`).
    30 per hour, all callers together.
 3. Finds `to`'s record: none, `ok`, as if woken: the answer does not tell a
    phone from a computer (how long it took still may).
-   With a policy, Deny wins. Allow and unsigned legacy requests to a
+   Missing policy means no push. Any Deny wins. Allow and unsigned legacy requests to a
    Public receiver pass directly. Otherwise `wakeKey` must be registered
    and unexpired. Verify `signature` with that key over the UTF-8 bytes
    of `say wake request 1\n<caller>\n<to>\n<minute>\n<nonce>\n<data>`
@@ -377,7 +390,8 @@ token, together with the relay (12.7, 12.8).
 | Say | When | Request | Waits |
 | --- | --- | --- | --- |
 | a phone | at its start; back on the screen (iPhone: not twice in 10 s with one token); a new push token | `register` | 20 s a try; again 5 s later, until `ok` |
-| a phone | the user turns pushes off | `unregister` | 20 s |
+| a phone | the user turns pushes off | `restrict` | a linked device | `to`, `restriction` | `ok` even for an unknown target or unauthorized sender |
+| `unregister` | 20 s |
 | any Say | Settings → Diagnostics: is the relay there | `ping` | again every 1 s, up to 25 s; repeated every 2 min while it answers, every 30 s while not |
 | any Say | a call to a device that does not ring within 2 s | `wake` | again every 1 s while the relay is not reached, up to 25 s |
 | the admin | once, to give the relay its part | `put` | 2 min |
@@ -617,5 +631,5 @@ What it does not stop:
 - **The phone's limit is shared.** Someone using it up keeps others from
   waking that phone for up to a minute (or the hour's rest).
 - **Wake permissions** reflect the last registered policy (part 3.4).
-  Changes take effect when the phone refreshes its registration.
-  Legacy registrations allow any caller within the work and rate limits.
+  Missing policies fail closed. The phone registers a new policy to change
+  grants or remove a delegate. Until the update arrives the previous rules apply.

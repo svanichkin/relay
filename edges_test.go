@@ -119,7 +119,7 @@ func TestServerEdges(t *testing.T) {
 	// the protocol's refusals
 	ctx := context.Background()
 	for _, m := range []message{
-		{Op: "register", Platform: "nonesuch", Token: "t"},
+		{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "nonesuch", Token: "t"},
 		{Op: "wake", To: "nonsense"},
 		{Op: "nonesuch"},
 	} {
@@ -135,7 +135,7 @@ func TestServerEdges(t *testing.T) {
 	if err := s.install(relay); err != nil {
 		t.Fatal(err)
 	}
-	s.store.Put("127.0.0.1", Record{Platform: "apns", Token: "t"})
+	s.store.Put("127.0.0.1", Record{Policy: &wakePolicy{Public: true}, Platform: "apns", Token: "t"})
 	s.limit = newLimiter() // the refusals' wake took its turn
 	a, b2 := net.Pipe()
 	defer a.Close()
@@ -179,7 +179,7 @@ func TestServerEdges(t *testing.T) {
 func TestWakeRefused(t *testing.T) {
 	addr, say, f, s := rig(t)
 	c := dial(t, addr, say)
-	c.ask(message{Op: "register", Platform: "apns", Token: "abcd"})
+	c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "apns", Token: "abcd"})
 	f.apnsCode, f.apnsReason = 403, "InvalidProviderToken"
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "x"}); r.Op != "error" {
 		t.Fatal("woke with a token refused")
@@ -188,7 +188,7 @@ func TestWakeRefused(t *testing.T) {
 		t.Fatal("the refused token kept")
 	}
 	s.limit = newLimiter()
-	c.ask(message{Op: "register", Platform: "fcm", Token: "f"})
+	c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "fcm", Token: "f"})
 	f.tokenFail = true
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "x"}); r.Op != "error" {
 		t.Fatal("woke with no Google token")

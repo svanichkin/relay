@@ -19,11 +19,12 @@ import (
 // Record is where a device's pushes go: its platform and push token, kept
 // under its Yggdrasil address (the address the registration came from).
 type Record struct {
-	Policy   *wakePolicy `json:"policy,omitempty"`
-	Platform string      `json:"platform"` // "apns" or "fcm"
-	Token    string      `json:"token"`
-	Sandbox  bool        `json:"sandbox,omitempty"` // APNs' development server
-	Updated  time.Time   `json:"updated"`
+	Restrictions map[string]Restriction `json:"restrictions,omitempty"`
+	Policy       *wakePolicy            `json:"policy,omitempty"`
+	Platform     string                 `json:"platform"` // "apns" or "fcm"
+	Token        string                 `json:"token"`
+	Sandbox      bool                   `json:"sandbox,omitempty"` // APNs' development server
+	Updated      time.Time              `json:"updated"`
 }
 
 // Store is the registrations, kept in a file of the data folder (the one
@@ -182,10 +183,19 @@ func (s *Store) Get(addr string) (Record, bool) {
 // Put keeps addr's record; another holding its token goes (the device's
 // address before).
 func (s *Store) Put(addr string, r Record) error {
-	sealed := seal(addr, r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := recName(addr)
+	r.Restrictions = nil
+	if old, ok := open(addr, s.recs[n]); ok && r.Policy != nil {
+		for issuer := range old.Restrictions {
+			if !r.Policy.Delegates[issuer] {
+				delete(old.Restrictions, issuer)
+			}
+		}
+		r.Restrictions = old.Restrictions
+	}
+	sealed := seal(addr, r)
 	s.unfileLocked(addr, n)
 	k := tokName(r)
 	if h, ok := s.tokens[k]; ok && h.Name != n {
@@ -237,4 +247,28 @@ func writeWhole(path string, b []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// Restrict replaces only the authenticated sender's vetoes. An empty
+// snapshot retains its revision so an older update cannot undo it.
+func (s *Store) Restrict(to, caller string, v Restriction) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := recName(to)
+	prev := s.recs[n]
+	r, ok := open(to, prev)
+	issuer := addressTag(to, caller)
+	if !ok || r.Policy == nil || !r.Policy.Delegates[issuer] || r.Restrictions[issuer].Revision >= v.Revision {
+		return nil
+	}
+	if r.Restrictions == nil {
+		r.Restrictions = make(map[string]Restriction)
+	}
+	r.Restrictions[issuer] = v
+	s.recs[n] = seal(to, r)
+	if err := s.saveLocked(); err != nil {
+		s.recs[n] = prev
+		return err
+	}
+	return nil
 }

@@ -16,7 +16,7 @@ func TestPassLive(t *testing.T) {
 	addr, say, f, s := rig(t)
 	c := dial(t, addr, say)
 	// Prime the test provider token with the test signing party.
-	if r := c.ask(message{Op: "register", Platform: "apns", Token: "abcd"}); r.Op != "ok" {
+	if r := c.ask(message{Op: "register", Policy: &wakePolicy{Public: true}, Platform: "apns", Token: "abcd"}); r.Op != "ok" {
 		t.Fatal(r.Error)
 	}
 	if r := c.ask(message{Op: "wake", To: "127.0.0.1", Data: "prime"}); r.Op != "ok" {
