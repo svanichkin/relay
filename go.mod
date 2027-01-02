@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/svanichkin/keyvault v0.2.0
+	github.com/svanichkin/sayproto v0.2.1
 	github.com/svanichkin/ygg v0.7.1
 	github.com/yggdrasil-network/yggdrasil-go v0.5.15
 )
@@ -23,7 +24,6 @@ require (
 	github.com/google/btree v1.1.3 // indirect
 	github.com/hjson/hjson-go/v4 v4.7.1 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
-	github.com/svanichkin/sayproto v0.1.0
 	github.com/wlynxg/anet v0.0.5 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
