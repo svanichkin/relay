@@ -4,15 +4,19 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	"net"
 	"time"
 )
 
-// Only the receiving device can grant access.
+// Only the phone enrolls writers or changes its push token.
 type wakePolicy struct {
+	Revision    int64 `json:"revision,omitempty"`
 	Public      bool
 	Allow, Deny map[string]bool
-	Delegates   map[string]bool   `json:"delegates,omitempty"`
+	Delegates   map[string]bool   `json:"writers,omitempty"`
 	Owners      map[string]string `json:"owners,omitempty"`
 	Keys        map[string]int64
 }
@@ -44,11 +48,6 @@ func (p *wakePolicy) allows(caller, to string, m message, now time.Time) bool {
 	return ed25519.Verify(key, body, sig)
 }
 
-type Restriction struct {
-	Revision int64           `json:"revision"`
-	Deny     map[string]bool `json:"deny"`
-}
-
 func addressTag(to, caller string) string {
 	h := sha256.Sum256([]byte("say wake host 1\n" + to + "\n" + caller))
 	return base64.RawURLEncoding.EncodeToString(h[:16])
@@ -65,15 +64,20 @@ func validTags(tags map[string]bool, limit int) bool {
 	}
 	return true
 }
-func (r Record) allows(caller, to string, m message, now time.Time) bool {
-	if !r.Policy.allows(caller, to, m, now) {
+
+func (m message) validPolicy(caller, to string) bool {
+	p := m.Policy
+	if p == nil || p.Revision <= 0 || p.Revision > timeNow().Add(5*time.Minute).UnixMilli() || len(p.Delegates) != 0 || !validTags(p.Allow, 4096) || !validTags(p.Deny, 4096) {
 		return false
 	}
-	id, owner := addressTag(to, caller), r.Policy.Owners[m.WakeKey]
-	for _, v := range r.Restrictions {
-		if v.Deny[id] || v.Deny[owner] {
-			return false
-		}
+	pub, err := base64.RawURLEncoding.DecodeString(m.Signer)
+	if err != nil || len(pub) != ed25519.PublicKeySize || net.IP(address.AddrForKey(pub)[:]).String() != caller {
+		return false
 	}
-	return true
+	sig, err := base64.RawURLEncoding.DecodeString(m.Signature)
+	return err == nil && ed25519.Verify(pub, p.signingBytes(to), sig)
+}
+func (p *wakePolicy) signingBytes(to string) []byte {
+	b, _ := json.Marshal(p)
+	return append([]byte("say wake policy 1\n"+to+"\n"), b...)
 }

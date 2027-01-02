@@ -11,7 +11,7 @@ signing must not be one anyone can play (the abort attack; `docs/protocol.md`).
 
 Phones must register a [wake policy](docs/protocol.md#34-wake). The relay
 checks it before contacting the push provider. Registrations without a
-policy cannot trigger a push. Linked devices may add vetoes for a sleeping phone.
+policy cannot trigger a push. An enrolled device can deliver newer signed rules for a sleeping phone.
 
 Protocol (JSON over a TCP stream on Yggdrasil, port 7777, `cosign` frames; the
 caller is the stream's address):

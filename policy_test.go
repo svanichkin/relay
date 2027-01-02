@@ -1,6 +1,10 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	"net"
 	"testing"
 	"time"
 )
@@ -36,71 +40,84 @@ func TestBlockedWakeNeverReachesProvider(t *testing.T) {
 	}
 }
 
-func TestDelegatedRestrictions(t *testing.T) {
-	const phone, mac, pc, caller = "201::1", "201::2", "201::3", "201::4"
+func TestSignedPolicyDelivery(t *testing.T) {
+	const phone, caller = "201::1", "201::4"
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := net.IP(address.AddrForKey(pub)[:]).String()
 	dir := t.TempDir()
 	store, err := OpenStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{store: store}
-	if s.do(nil, phone, message{Op: "register", Platform: "apns", Token: "tok"}) == nil || (Record{}).allows(caller, phone, message{}, time.Now()) {
+	if s.do(nil, phone, message{Op: "register", Platform: "apns", Token: "tok"}) == nil || (*wakePolicy)(nil).allows(caller, phone, message{}, time.Now()) {
 		t.Fatal("missing policy")
 	}
-	p := &wakePolicy{Public: true, Delegates: map[string]bool{addressTag(phone, mac): true, addressTag(phone, pc): true}, Owners: map[string]string{"key": addressTag(phone, caller)}, Allow: map[string]bool{addressTag(phone, pc): true}}
-	reg := message{Op: "register", Platform: "apns", Token: "tok", Sandbox: true, Policy: p}
+	tag := addressTag(phone, mac)
+	reg := message{Op: "register", Platform: "apns", Token: "tok", Sandbox: true, Policy: &wakePolicy{Public: true, Delegates: map[string]bool{tag: true}, Revision: 1}}
 	register := func() {
 		t.Helper()
 		if err := s.do(nil, phone, reg); err != nil {
 			t.Fatal(err)
 		}
 	}
-	restrict := func(from string, rev int64, deny bool) {
+	signed := func(rev int64, public bool) message {
+		v := &wakePolicy{Revision: rev, Public: public}
+		return message{Op: "policy", To: phone, Policy: v, Signer: base64.RawURLEncoding.EncodeToString(pub), Signature: base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, v.signingBytes(phone))), Token: "evil", Platform: "fcm"}
+	}
+	send := func(m message) {
 		t.Helper()
-		v := &Restriction{Revision: rev, Deny: map[string]bool{}}
-		if deny {
-			v.Deny[addressTag(phone, caller)] = true
-		}
-		if err := s.do(nil, from, message{Op: "restrict", To: phone, Restriction: v, Token: "evil", Policy: &wakePolicy{}}); err != nil {
-			t.Fatal(err)
+		if e := s.do(nil, mac, m); e != nil {
+			t.Fatal(e)
 		}
 	}
 	check := func(want bool) {
 		t.Helper()
 		r, ok := s.store.Get(phone)
-		if !ok || r.Token != "tok" || !r.Sandbox || r.Platform != "apns" || r.allows(caller, phone, message{}, time.Now()) != want || r.allows(pc, phone, message{WakeKey: "key"}, time.Now()) != want {
-			t.Fatalf("expected access %v, got %+v", want, r)
+		if !ok || r.Token != reg.Token || !r.Sandbox || r.Platform != "apns" || r.Policy.allows(caller, phone, message{}, time.Now()) != want {
+			t.Fatalf("expected access %v", want)
 		}
 	}
 	register()
-	restrict(caller, 1, true)
 	check(true)
-	restrict(mac, 2, true)
+	if s.do(nil, caller, signed(2, false)) == nil {
+		t.Fatal("wrong sender")
+	}
+	bad := signed(2, false)
+	bad.Policy.Public = true
+	if s.do(nil, mac, bad) == nil {
+		t.Fatal("edited policy")
+	}
+	bad = signed(2, false)
+	bad.To = caller
+	if s.do(nil, mac, bad) == nil {
+		t.Fatal("wrong phone")
+	}
+	bad = signed(2, false)
+	bad.Policy.Delegates = map[string]bool{tag: true}
+	if s.do(nil, mac, bad) == nil {
+		t.Fatal("changed writers")
+	}
+	send(signed(2, false))
 	check(false)
-	restrict(mac, 1, false)
+	send(signed(1, true))
 	check(false)
+	reg.Token = "new"
 	register()
 	s.store, err = OpenStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check(false)
-	restrict(pc, 1, true)
-	restrict(mac, 3, false)
+	send(signed(3, true))
+	check(true)
+	send(signed(4, false))
 	check(false)
-	restrict(pc, 2, false)
-	restrict(mac, 2, true)
-	check(true)
-	restrict(mac, 4, true)
-	delete(p.Delegates, addressTag(phone, mac))
+	delete(reg.Policy.Delegates, tag)
 	register()
-	restrict(mac, 5, true)
+	send(signed(5, false))
 	check(true)
-	p.Public = false
-	register()
-	restrict(pc, 3, false)
-	r, _ := s.store.Get(phone)
-	if r.allows(caller, phone, message{}, time.Now()) {
-		t.Fatal("delegate widened policy")
-	}
 }

@@ -35,20 +35,20 @@ import (
 // token with it (cosign's "cosign" message); the caller answers those
 // before the wake's answer comes.
 type message struct {
-	Restriction *Restriction `json:"restriction,omitempty"`
-	Policy      *wakePolicy  `json:"policy,omitempty"`
-	WakeKey     string       `json:"wakeKey,omitempty"`
-	Signature   string       `json:"signature,omitempty"`
-	Op          string       `json:"op"`
-	Platform    string       `json:"platform,omitempty"`
-	Token       string       `json:"token,omitempty"`
-	Sandbox     bool         `json:"sandbox,omitempty"`
-	To          string       `json:"to,omitempty"`
-	Name        string       `json:"name,omitempty"`
-	Minute      int64        `json:"minute,omitempty"` // wake: the work's (sayproto's work)
-	Nonce       uint64       `json:"nonce,omitempty"`
-	Data        string       `json:"data,omitempty"`
-	Error       string       `json:"error,omitempty"`
+	Signer    string      `json:"signer,omitempty"`
+	Policy    *wakePolicy `json:"policy,omitempty"`
+	WakeKey   string      `json:"wakeKey,omitempty"`
+	Signature string      `json:"signature,omitempty"`
+	Op        string      `json:"op"`
+	Platform  string      `json:"platform,omitempty"`
+	Token     string      `json:"token,omitempty"`
+	Sandbox   bool        `json:"sandbox,omitempty"`
+	To        string      `json:"to,omitempty"`
+	Name      string      `json:"name,omitempty"`
+	Minute    int64       `json:"minute,omitempty"` // wake: the work's (sayproto's work)
+	Nonce     uint64      `json:"nonce,omitempty"`
+	Data      string      `json:"data,omitempty"`
+	Error     string      `json:"error,omitempty"`
 }
 
 const (
@@ -182,13 +182,12 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 			return errors.New("bad registration")
 		}
 		return s.store.Put(caller, Record{Policy: m.Policy, Platform: m.Platform, Token: m.Token, Sandbox: m.Sandbox, Updated: time.Now().UTC()})
-	case "restrict":
+	case "policy":
 		to := addrOf(&net.TCPAddr{IP: net.ParseIP(m.To)})
-		v := m.Restriction
-		if to == "" || v == nil || v.Revision <= 0 || v.Revision > timeNow().Add(5*time.Minute).UnixNano() || !validTags(v.Deny, 4096) {
-			return errors.New("bad restriction")
+		if to == "" || !m.validPolicy(caller, to) {
+			return errors.New("bad wake policy")
 		}
-		return s.store.Restrict(to, caller, *v)
+		return s.store.UpdatePolicy(to, caller, m.Policy)
 	case "put":
 		return s.put(caller, m)
 	case "unregister":
@@ -202,7 +201,7 @@ func (s *Server) do(x *cosign.Conn, caller string, m message) error {
 			return errors.New("too many wakes")
 		}
 		rec, ok := s.store.Get(to)
-		if !ok || !rec.allows(caller, to, m, timeNow()) { // a computer, or a phone with no pushes: as one woken, so no one learns which are phones
+		if !ok || !rec.Policy.allows(caller, to, m, timeNow()) { // a computer, or a phone with no pushes: as one woken, so no one learns which are phones
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
